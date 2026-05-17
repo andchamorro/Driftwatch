@@ -10,7 +10,6 @@ from sqlmodel import Session, SQLModel, create_engine
 from .. import DB_PATH
 from . import models  # noqa: F401 — register tables
 
-
 _engine = None
 
 

@@ -12,13 +12,12 @@ import json
 import re
 import shutil
 import subprocess
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Iterator
 
 from ..config import Watch
 from .tree import ChangeEntry, ChangePlan
-
 
 # rclone dry-run messages we care about. Patterns match rclone >= 1.60.
 # The JSON log payload includes: msg, object, objectType, level, source, size

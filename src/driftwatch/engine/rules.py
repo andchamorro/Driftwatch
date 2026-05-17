@@ -7,8 +7,8 @@ should proceed automatically or wait for a human approval.
 from __future__ import annotations
 
 import fnmatch
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
 
 from ..config import Rules
 from .tree import ChangePlan

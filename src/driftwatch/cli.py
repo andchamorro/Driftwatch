@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Optional
 
 import httpx
 import typer
@@ -33,7 +32,7 @@ app = typer.Typer(help="Driftwatch — plan-then-apply folder sync built on rclo
 console = Console()
 
 
-def _api_base(host: Optional[str], port: Optional[int]) -> str:
+def _api_base(host: str | None, port: int | None) -> str:
     if host and port:
         return f"http://{host}:{port}"
     try:
@@ -50,7 +49,7 @@ def _api(method: str, path: str, *, host=None, port=None, **kwargs) -> dict:
             r = c.request(method, url, **kwargs)
     except httpx.HTTPError as exc:
         console.print(f"[red]API unreachable at {url}: {exc}[/red]")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     if r.status_code >= 400:
         console.print(f"[red]{r.status_code}: {r.text}[/red]")
         raise typer.Exit(1)
@@ -78,7 +77,7 @@ def init(force: bool = typer.Option(False, "--force", help="overwrite existing c
 
 @app.command()
 def serve(
-    config: Path = typer.Option(CONFIG_PATH, "--config", "-c", help="path to config file"),
+    config: Path = typer.Option(CONFIG_PATH, "--config", "-c", help="path to config file"),  # noqa: B008
 ) -> None:
     """Run the Driftwatch daemon in the foreground."""
     from .daemon import Daemon
@@ -101,8 +100,12 @@ def watches() -> None:
         raise typer.Exit(1)
     cfg = Config.load(CONFIG_PATH)
     t = Table(title="Watches")
-    t.add_column("Name"); t.add_column("Source"); t.add_column("Destination")
-    t.add_column("Mode"); t.add_column("Interval"); t.add_column("Threshold")
+    t.add_column("Name")
+    t.add_column("Source")
+    t.add_column("Destination")
+    t.add_column("Mode")
+    t.add_column("Interval")
+    t.add_column("Threshold")
     for name, w in cfg.watches.items():
         t.add_row(
             name,
@@ -120,10 +123,10 @@ def watches() -> None:
 @app.command()
 def run(
     name: str = typer.Argument(..., help="watch name"),
-    host: Optional[str] = typer.Option(None), port: Optional[int] = typer.Option(None),
+    host: str | None = typer.Option(None), port: int | None = typer.Option(None),
 ) -> None:
     """Trigger a one-off run via the daemon."""
-    resp = _api("POST", f"/watches/{name}/run", host=host, port=port, json={"trigger": "cli"})
+    resp = _api("POST", f"/api/watches/{name}/run", host=host, port=port, json={"trigger": "cli"})
     console.print(f"[green]Triggered:[/green] {resp}")
 
 
@@ -131,19 +134,22 @@ def run(
 
 @app.command()
 def runs(
-    watch: Optional[str] = typer.Option(None, help="filter by watch name"),
+    watch: str | None = typer.Option(None, help="filter by watch name"),
     limit: int = typer.Option(20, "-n", "--limit"),
-    host: Optional[str] = typer.Option(None), port: Optional[int] = typer.Option(None),
+    host: str | None = typer.Option(None), port: int | None = typer.Option(None),
 ) -> None:
     """List recent runs."""
     params = {"limit": str(limit)}
     if watch:
         params["watch"] = watch
-    data = _api("GET", "/runs?" + "&".join(f"{k}={v}" for k, v in params.items()),
+    data = _api("GET", "/api/runs?" + "&".join(f"{k}={v}" for k, v in params.items()),
                 host=host, port=port)
     t = Table(title="Recent runs")
-    t.add_column("ID", justify="right"); t.add_column("Watch"); t.add_column("Phase")
-    t.add_column("Planned", justify="right"); t.add_column("Started")
+    t.add_column("ID", justify="right")
+    t.add_column("Watch")
+    t.add_column("Phase")
+    t.add_column("Planned", justify="right")
+    t.add_column("Started")
     for r in data:
         t.add_row(
             str(r["id"]), r["watch"], r["phase"],
@@ -158,20 +164,20 @@ def runs(
 @app.command()
 def approve(
     run_id: int = typer.Argument(...),
-    host: Optional[str] = typer.Option(None), port: Optional[int] = typer.Option(None),
+    host: str | None = typer.Option(None), port: int | None = typer.Option(None),
 ) -> None:
     """Approve an awaiting run."""
-    _api("POST", f"/runs/{run_id}/approve", host=host, port=port)
+    _api("POST", f"/api/runs/{run_id}/approve", host=host, port=port)
     console.print(f"[green]Run {run_id} approved.[/green]")
 
 
 @app.command()
 def skip(
     run_id: int = typer.Argument(...),
-    host: Optional[str] = typer.Option(None), port: Optional[int] = typer.Option(None),
+    host: str | None = typer.Option(None), port: int | None = typer.Option(None),
 ) -> None:
     """Skip an awaiting run."""
-    _api("POST", f"/runs/{run_id}/skip", host=host, port=port)
+    _api("POST", f"/api/runs/{run_id}/skip", host=host, port=port)
     console.print(f"[yellow]Run {run_id} skipped.[/yellow]")
 
 
@@ -179,7 +185,7 @@ def skip(
 
 @app.command()
 def events(
-    host: Optional[str] = typer.Option(None), port: Optional[int] = typer.Option(None),
+    host: str | None = typer.Option(None), port: int | None = typer.Option(None),
 ) -> None:
     """Tail the live event stream (Ctrl-C to stop)."""
     url = _api_base(host, port) + "/api/events"
@@ -196,7 +202,7 @@ def events(
         pass
     except httpx.HTTPError as exc:
         console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 # -------------------------------------------------------------- version

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import logging
+import shlex
 import subprocess
 import threading
-from datetime import datetime
+from datetime import UTC, datetime
 from queue import Empty, Queue
 from typing import Literal
-
-from sqlmodel import Session
 
 from ..config import Watch
 from ..state.db import session
@@ -21,6 +20,7 @@ from .tree import ChangePlan
 
 log = logging.getLogger(__name__)
 
+APPROVAL_TIMEOUT_SECONDS = 24 * 60 * 60  # 24 hours; auto-skip if nobody responds
 
 ApprovalDecision = Literal["approve", "skip"]
 
@@ -152,7 +152,10 @@ class Executor:
         q: Queue[ApprovalDecision] = Queue(maxsize=1)
         self._approvals[run_id] = q
         try:
-            user_decision = q.get()  # blocks until API submits
+            user_decision = q.get(timeout=APPROVAL_TIMEOUT_SECONDS)
+        except Empty:
+            log.warning("run %d timed out waiting for approval; auto-skipping", run_id)
+            user_decision = "skip"
         finally:
             self._approvals.pop(run_id, None)
 
@@ -218,7 +221,7 @@ class Executor:
             run = s.get(Run, run_id)
             assert run is not None
             run.phase = phase
-            run.ended_at = datetime.utcnow()
+            run.ended_at = datetime.now(UTC)
             if error:
                 run.error = error
             s.add(run)
@@ -235,7 +238,7 @@ class Executor:
             return
         log.info("running hook %s for %s (run %d)", event, watch.name, run_id)
         try:
-            subprocess.Popen(cmd, shell=True, env=_hook_env(watch, event, run_id))
+            subprocess.Popen(shlex.split(cmd), env=_hook_env(watch, event, run_id))
         except Exception:
             log.exception("hook %s failed", event)
 
@@ -253,5 +256,5 @@ def _hook_env(watch: Watch, event: str, run_id: int) -> dict[str, str]:
 
 def _archive_backup_dir(watch: Watch) -> str:
     """rclone remote path used as --backup-dir for archive/versioned modes."""
-    stamp = datetime.utcnow().strftime("%Y-%m-%d_%H-%M-%S")
+    stamp = datetime.now(UTC).strftime("%Y-%m-%d_%H-%M-%S")
     return f"{watch.destination}/archive/{stamp}"

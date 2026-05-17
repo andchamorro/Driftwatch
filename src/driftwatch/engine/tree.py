@@ -8,8 +8,9 @@ structure for the UI diff explorer.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
-from typing import Iterator, Literal
+from typing import Literal
 
 Op = Literal["add", "modify", "delete", "rename"]
 
@@ -93,7 +94,7 @@ class ChangePlan:
         return json.dumps([e.as_dict() for e in self.entries])
 
     @classmethod
-    def from_json(cls, text: str | None) -> "ChangePlan":
+    def from_json(cls, text: str | None) -> ChangePlan:
         if not text:
             return cls()
         data = json.loads(text)

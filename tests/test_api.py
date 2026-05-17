@@ -1,0 +1,202 @@
+"""FastAPI route integration tests using TestClient."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from driftwatch.api.app import create_app
+from driftwatch.config import Config, GlobalConfig, Rules, Watch
+from driftwatch.engine.executor import Executor
+from driftwatch.engine.scheduler import Scheduler
+from driftwatch.state.db import reset_engine_for_tests, session
+from driftwatch.state.models import Phase, Run
+
+
+@pytest.fixture(autouse=True)
+def isolated_db(tmp_path: Path):
+    reset_engine_for_tests(tmp_path / "test.db")
+
+
+def _make_watch(name: str = "docs") -> Watch:
+    return Watch(
+        name=name,
+        source=Path("/tmp/src"),
+        destination="remote:dst",
+        mode="mirror",
+        rules=Rules(),
+    )
+
+
+def _make_config(*watches: Watch) -> Config:
+    return Config(
+        path=Path("/fake/driftwatch.toml"),
+        globals=GlobalConfig(),
+        watches={w.name: w for w in watches},
+    )
+
+
+@pytest.fixture()
+def client(tmp_path: Path):
+    rclone = MagicMock()
+    executor = Executor(rclone)
+    scheduler = MagicMock(spec=Scheduler)
+    cfg = _make_config(_make_watch("docs"), _make_watch("photos"))
+    app = create_app(scheduler, executor, lambda: cfg)
+    return TestClient(app), executor, scheduler, cfg
+
+
+class TestHealth:
+    def test_ok(self, client):
+        c, *_ = client
+        r = c.get("/api/health")
+        assert r.status_code == 200
+        assert r.json() == {"status": "ok"}
+
+
+class TestWatches:
+    def test_list_returns_all_watches(self, client):
+        c, *_ = client
+        r = c.get("/api/watches")
+        assert r.status_code == 200
+        names = [w["name"] for w in r.json()]
+        assert "docs" in names
+        assert "photos" in names
+
+    def test_get_known_watch(self, client):
+        c, *_ = client
+        r = c.get("/api/watches/docs")
+        assert r.status_code == 200
+        assert r.json()["name"] == "docs"
+        assert "rules" in r.json()
+
+    def test_get_unknown_watch_returns_404(self, client):
+        c, *_ = client
+        r = c.get("/api/watches/missing")
+        assert r.status_code == 404
+
+    def test_trigger_run_accepted(self, client):
+        c, executor, scheduler, cfg = client
+        r = c.post("/api/watches/docs/run")
+        assert r.status_code == 200
+        assert r.json()["accepted"] is True
+        scheduler.run_now_async.assert_called_once()
+        assert scheduler.run_now_async.call_args[0][0] == "docs"
+
+    def test_trigger_run_unknown_watch(self, client):
+        c, *_ = client
+        r = c.post("/api/watches/ghost/run")
+        assert r.status_code == 404
+
+
+class TestRuns:
+    def _insert_run(self, watch: str = "docs", phase: Phase = Phase.COMPLETED) -> int:
+        with session() as s:
+            run = Run(watch=watch, phase=phase)
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+            assert run.id is not None
+            return run.id
+
+    def test_list_runs_empty(self, client):
+        c, *_ = client
+        r = c.get("/api/runs")
+        assert r.status_code == 200
+        assert r.json() == []
+
+    def test_list_runs_returns_entries(self, client):
+        c, *_ = client
+        self._insert_run("docs")
+        r = c.get("/api/runs")
+        assert r.status_code == 200
+        assert len(r.json()) == 1
+        assert r.json()[0]["watch"] == "docs"
+
+    def test_list_runs_filter_by_watch(self, client):
+        c, *_ = client
+        self._insert_run("docs")
+        self._insert_run("photos")
+        r = c.get("/api/runs?watch=docs")
+        assert r.status_code == 200
+        assert all(row["watch"] == "docs" for row in r.json())
+
+    def test_get_run(self, client):
+        c, *_ = client
+        run_id = self._insert_run()
+        r = c.get(f"/api/runs/{run_id}")
+        assert r.status_code == 200
+        assert r.json()["id"] == run_id
+        assert "progress_samples" in r.json()
+
+    def test_get_run_missing(self, client):
+        c, *_ = client
+        r = c.get("/api/runs/9999")
+        assert r.status_code == 404
+
+    def test_get_run_tree(self, client):
+        c, *_ = client
+        run_id = self._insert_run()
+        r = c.get(f"/api/runs/{run_id}/tree")
+        assert r.status_code == 200
+        assert "children" in r.json()
+
+
+class TestApproval:
+    def _awaiting_run(self) -> int:
+        with session() as s:
+            run = Run(watch="docs", phase=Phase.AWAITING_APPROVAL)
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+            assert run.id is not None
+            return run.id
+
+    def test_approve_not_awaiting_returns_409(self, client):
+        c, *_ = client
+        with session() as s:
+            run = Run(watch="docs", phase=Phase.COMPLETED)
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+            run_id = run.id
+        r = c.post(f"/api/runs/{run_id}/approve")
+        assert r.status_code == 409
+
+    def test_skip_not_awaiting_returns_409(self, client):
+        c, *_ = client
+        with session() as s:
+            run = Run(watch="docs", phase=Phase.COMPLETED)
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+            run_id = run.id
+        r = c.post(f"/api/runs/{run_id}/skip")
+        assert r.status_code == 409
+
+    def test_approve_queued_run(self, client):
+        c, executor, *_ = client
+        run_id = self._awaiting_run()
+        # Pre-register a queue so submit_approval succeeds
+        from queue import Queue
+        q: Queue = Queue(maxsize=1)
+        executor._approvals[run_id] = q
+
+        r = c.post(f"/api/runs/{run_id}/approve")
+        assert r.status_code == 200
+        assert q.get_nowait() == "approve"
+
+    def test_skip_queued_run(self, client):
+        c, executor, *_ = client
+        run_id = self._awaiting_run()
+        from queue import Queue
+        q: Queue = Queue(maxsize=1)
+        executor._approvals[run_id] = q
+
+        r = c.post(f"/api/runs/{run_id}/skip")
+        assert r.status_code == 200
+        assert q.get_nowait() == "skip"

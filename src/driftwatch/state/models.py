@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 
 from sqlmodel import Field, SQLModel
 
 
-class Phase(str, Enum):
+class Phase(StrEnum):
     SCHEDULED = "scheduled"
     SCOUTING = "scouting"
     AWAITING_APPROVAL = "awaiting_approval"
@@ -23,7 +23,7 @@ class Run(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     watch: str = Field(index=True)
     phase: Phase = Field(default=Phase.SCHEDULED, index=True)
-    started_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    started_at: datetime = Field(default_factory=lambda: datetime.now(UTC), index=True)
     ended_at: datetime | None = None
 
     # Planned (from scout)
@@ -51,7 +51,7 @@ class ProgressSample(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     run_id: int = Field(foreign_key="run.id", index=True)
-    at: datetime = Field(default_factory=datetime.utcnow)
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     transferred_bytes: int = 0
     transferred_files: int = 0
     eta_seconds: float | None = None

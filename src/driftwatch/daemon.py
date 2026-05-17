@@ -18,8 +18,26 @@ from .engine.executor import Executor
 from .engine.rclone import RcloneClient
 from .engine.scheduler import Scheduler
 from .state.db import engine as db_engine
+from .state.db import session
+from .state.models import Phase, Run
 
 log = logging.getLogger(__name__)
+
+
+def _abort_orphaned_runs() -> None:
+    """On startup, abort any run left stuck in AWAITING_APPROVAL from a prior session."""
+    from sqlmodel import select
+    with session() as s:
+        orphans = s.exec(
+            select(Run).where(Run.phase == Phase.AWAITING_APPROVAL)
+        ).all()
+        for run in orphans:
+            run.phase = Phase.ABORTED
+            run.error = "daemon restarted while awaiting approval"
+            s.add(run)
+        if orphans:
+            s.commit()
+            log.warning("aborted %d orphaned run(s) left awaiting approval", len(orphans))
 
 
 class Daemon:
@@ -27,6 +45,7 @@ class Daemon:
         self.config_path = config_path
         self._config: Config = Config.load(config_path)
         db_engine()  # create tables
+        _abort_orphaned_runs()
         self.rclone = RcloneClient(self._config.globals.rclone)
         self.executor = Executor(self.rclone)
         self.scheduler = Scheduler(self.executor)
