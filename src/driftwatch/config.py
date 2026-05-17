@@ -94,6 +94,7 @@ class GlobalConfig:
     bwlimit: str | None = None
     api_host: str = "127.0.0.1"
     api_port: int = 7733
+    api_token: str | None = None
     keep_all_days: int = 7
     keep_daily: int = 31
 
@@ -173,6 +174,7 @@ CONFIG_TEMPLATE = """\
 # bwlimit = "10M"
 # api_host = "127.0.0.1"
 # api_port = 7733
+# api_token = ""   # set to require Bearer token auth on all API routes
 # keep_all_days = 7
 # keep_daily = 31
 

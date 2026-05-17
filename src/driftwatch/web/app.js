@@ -18,6 +18,8 @@ const fmtAge = (iso) => {
   return `${(diff/86400)|0}d ago`;
 };
 
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
 async function api(path, opts = {}) {
   const r = await fetch("/api" + path, { headers: { "content-type": "application/json" }, ...opts });
   if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
@@ -36,12 +38,12 @@ async function loadWatches() {
     const phase = w.last_run ? w.last_run.phase : "—";
     const last = w.last_run ? fmtAge(w.last_run.started_at) : "never";
     card.innerHTML = `
-      <h3>${w.name}</h3>
-      <div class="meta">${w.source} → ${w.destination}</div>
-      <div class="meta">mode: ${w.mode} · every ${w.interval_seconds ? (w.interval_seconds/60)+"m" : "manual"}</div>
-      <div class="meta">last run: <span class="phase ${phase}">${phase}</span> ${last}</div>
+      <h3>${esc(w.name)}</h3>
+      <div class="meta">${esc(w.source)} → ${esc(w.destination)}</div>
+      <div class="meta">mode: ${esc(w.mode)} · every ${w.interval_seconds ? (w.interval_seconds/60)+"m" : "manual"}</div>
+      <div class="meta">last run: <span class="phase ${esc(phase)}">${esc(phase)}</span> ${last}</div>
       <div class="actions">
-        <button data-run="${w.name}" class="primary">Run now</button>
+        <button data-run="${esc(w.name)}" class="primary">Run now</button>
       </div>
     `;
     el.appendChild(card);
@@ -62,19 +64,19 @@ async function loadRuns() {
   for (const r of rows) {
     const actions = [];
     if (r.phase === "awaiting_approval") {
-      actions.push(`<button class="primary" data-approve="${r.id}">Approve</button>`);
-      actions.push(`<button class="warn" data-skip="${r.id}">Skip</button>`);
+      actions.push(`<button class="primary" data-approve="${esc(r.id)}">Approve</button>`);
+      actions.push(`<button class="warn" data-skip="${esc(r.id)}">Skip</button>`);
     }
-    actions.push(`<button data-tree="${r.id}">Tree</button>`);
+    actions.push(`<button data-tree="${esc(r.id)}">Tree</button>`);
 
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td>${r.watch}</td>
-      <td><span class="phase ${r.phase}">${r.phase}</span></td>
+      <td>${esc(r.watch)}</td>
+      <td><span class="phase ${esc(r.phase)}">${esc(r.phase)}</span></td>
       <td>${fmtAge(r.started_at)}</td>
       <td class="num">${fmtBytes(r.planned_bytes)} · +${r.planned_files_added}/~${r.planned_files_modified}/-${r.planned_files_deleted}</td>
       <td class="num">${fmtBytes(r.transferred_bytes)}</td>
-      <td>${r.approved_by || "—"}${r.approval_reasons ? ` <span class="meta">(${r.approval_reasons.split("\\n").join("; ")})</span>` : ""}</td>
+      <td>${esc(r.approved_by) || "—"}${r.approval_reasons ? ` <span class="meta">(${r.approval_reasons.split("\\n").map(esc).join("; ")})</span>` : ""}</td>
       <td>${actions.join(" ")}</td>
     `;
     tbody.appendChild(tr);
@@ -99,7 +101,7 @@ $("#diff-close").onclick = () => $("#diff").hidden = true;
 function renderNode(node, prefix) {
   const wrap = document.createElement("div");
   wrap.className = "tree";
-  const label = `${node.name || "(root)"} ${node.op ? `<span class="op ${node.op}">${node.op}</span>` : ""}`;
+  const label = `${esc(node.name) || "(root)"} ${node.op ? `<span class="op ${esc(node.op)}">${esc(node.op)}</span>` : ""}`;
   if (!node.children?.length) {
     wrap.innerHTML = `${label}<span class="size">${fmtBytes(node.size)}</span>`;
     return wrap;

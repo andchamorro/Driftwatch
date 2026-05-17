@@ -245,13 +245,17 @@ class Executor:
 
 def _hook_env(watch: Watch, event: str, run_id: int) -> dict[str, str]:
     import os
-    env = dict(os.environ)
-    env["DRIFTWATCH_EVENT"] = event
-    env["DRIFTWATCH_WATCH"] = watch.name
-    env["DRIFTWATCH_RUN_ID"] = str(run_id)
-    env["DRIFTWATCH_SOURCE"] = str(watch.source)
-    env["DRIFTWATCH_DESTINATION"] = watch.destination
-    return env
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", ""),
+        "USER": os.environ.get("USER", ""),
+        "LANG": os.environ.get("LANG", ""),
+        "DRIFTWATCH_EVENT": event,
+        "DRIFTWATCH_WATCH": watch.name,
+        "DRIFTWATCH_RUN_ID": str(run_id),
+        "DRIFTWATCH_SOURCE": str(watch.source),
+        "DRIFTWATCH_DESTINATION": watch.destination,
+    }
 
 
 def _archive_backup_dir(watch: Watch) -> str:

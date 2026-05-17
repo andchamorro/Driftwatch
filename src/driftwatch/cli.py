@@ -44,9 +44,16 @@ def _api_base(host: str | None, port: int | None) -> str:
 
 def _api(method: str, path: str, *, host=None, port=None, **kwargs) -> dict:
     url = _api_base(host, port) + path
+    headers = kwargs.pop("headers", {})
+    try:
+        cfg = Config.load(CONFIG_PATH)
+        if cfg.globals.api_token:
+            headers["Authorization"] = f"Bearer {cfg.globals.api_token}"
+    except Exception:
+        pass
     try:
         with httpx.Client(timeout=10.0) as c:
-            r = c.request(method, url, **kwargs)
+            r = c.request(method, url, headers=headers, **kwargs)
     except httpx.HTTPError as exc:
         console.print(f"[red]API unreachable at {url}: {exc}[/red]")
         raise typer.Exit(1) from None

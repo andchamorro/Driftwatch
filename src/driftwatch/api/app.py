@@ -21,8 +21,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlmodel import select
@@ -45,6 +46,40 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
     def current_config() -> Config:
         return config_getter()
 
+    _bearer = HTTPBearer(auto_error=False)
+
+    def _require_auth(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),  # noqa: B008
+    ) -> None:
+        token = config_getter().globals.api_token
+        if not token:
+            return  # auth not configured, allow all
+        # Accept token from Authorization: Bearer header OR X-API-Token header
+        provided = None
+        if credentials is not None:
+            provided = credentials.credentials
+        if provided is None:
+            provided = request.headers.get("X-API-Token")
+        if provided != token:
+            raise HTTPException(status_code=401, detail="invalid or missing API token")
+
+    @app.middleware("http")
+    async def csrf_guard(request: Request, call_next):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            token = config_getter().globals.api_token
+            # If auth is configured, a valid token implies the caller is trusted.
+            # If auth is not configured, require JSON content-type to block simple form posts.
+            if not token:
+                ct = request.headers.get("content-type", "")
+                if not ct.startswith("application/json"):
+                    from fastapi.responses import JSONResponse
+                    return JSONResponse(
+                        {"detail": "Content-Type must be application/json"},
+                        status_code=415,
+                    )
+        return await call_next(request)
+
     # ---------------- Health ----------------
 
     @app.get("/api/health")
@@ -53,12 +88,12 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
 
     # ---------------- Watches ----------------
 
-    @app.get("/api/watches")
+    @app.get("/api/watches", dependencies=[Depends(_require_auth)])
     def list_watches() -> list[dict]:
         cfg = current_config()
         return [_watch_summary(cfg, name) for name in cfg.watches]
 
-    @app.get("/api/watches/{name}")
+    @app.get("/api/watches/{name}", dependencies=[Depends(_require_auth)])
     def get_watch(name: str) -> dict:
         cfg = current_config()
         if name not in cfg.watches:
@@ -68,7 +103,7 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
     class RunRequest(BaseModel):
         trigger: str = "api"
 
-    @app.post("/api/watches/{name}/run")
+    @app.post("/api/watches/{name}/run", dependencies=[Depends(_require_auth)])
     def trigger_run(name: str, body: RunRequest | None = None) -> dict:
         cfg = current_config()
         if name not in cfg.watches:
@@ -79,8 +114,9 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
 
     # ---------------- Runs ----------------
 
-    @app.get("/api/runs")
+    @app.get("/api/runs", dependencies=[Depends(_require_auth)])
     def list_runs(watch: str | None = None, limit: int = 50) -> list[dict]:
+        limit = min(max(limit, 1), 500)
         with session() as s:
             stmt = select(Run).order_by(Run.started_at.desc()).limit(limit)
             if watch:
@@ -88,7 +124,7 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
             rows = s.exec(stmt).all()
         return [_run_dict(r) for r in rows]
 
-    @app.get("/api/runs/{run_id}")
+    @app.get("/api/runs/{run_id}", dependencies=[Depends(_require_auth)])
     def get_run(run_id: int) -> dict:
         with session() as s:
             run = s.get(Run, run_id)
@@ -112,7 +148,7 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
         ]
         return d
 
-    @app.get("/api/runs/{run_id}/tree")
+    @app.get("/api/runs/{run_id}/tree", dependencies=[Depends(_require_auth)])
     def get_run_tree(run_id: int) -> dict:
         with session() as s:
             run = s.get(Run, run_id)
@@ -125,14 +161,14 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
     class ApprovalRequest(BaseModel):
         by: str | None = None
 
-    @app.post("/api/runs/{run_id}/approve")
+    @app.post("/api/runs/{run_id}/approve", dependencies=[Depends(_require_auth)])
     def approve(run_id: int, body: ApprovalRequest | None = None) -> dict:
         ok = executor.submit_approval(run_id, "approve")
         if not ok:
             raise HTTPException(409, "run is not awaiting approval")
         return {"accepted": True}
 
-    @app.post("/api/runs/{run_id}/skip")
+    @app.post("/api/runs/{run_id}/skip", dependencies=[Depends(_require_auth)])
     def skip(run_id: int) -> dict:
         ok = executor.submit_approval(run_id, "skip")
         if not ok:

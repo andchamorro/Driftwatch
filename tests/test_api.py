@@ -81,7 +81,7 @@ class TestWatches:
 
     def test_trigger_run_accepted(self, client):
         c, executor, scheduler, cfg = client
-        r = c.post("/api/watches/docs/run")
+        r = c.post("/api/watches/docs/run", json={})
         assert r.status_code == 200
         assert r.json()["accepted"] is True
         scheduler.run_now_async.assert_called_once()
@@ -89,7 +89,7 @@ class TestWatches:
 
     def test_trigger_run_unknown_watch(self, client):
         c, *_ = client
-        r = c.post("/api/watches/ghost/run")
+        r = c.post("/api/watches/ghost/run", json={})
         assert r.status_code == 404
 
 
@@ -164,7 +164,7 @@ class TestApproval:
             s.commit()
             s.refresh(run)
             run_id = run.id
-        r = c.post(f"/api/runs/{run_id}/approve")
+        r = c.post(f"/api/runs/{run_id}/approve", json={})
         assert r.status_code == 409
 
     def test_skip_not_awaiting_returns_409(self, client):
@@ -175,7 +175,7 @@ class TestApproval:
             s.commit()
             s.refresh(run)
             run_id = run.id
-        r = c.post(f"/api/runs/{run_id}/skip")
+        r = c.post(f"/api/runs/{run_id}/skip", json={})
         assert r.status_code == 409
 
     def test_approve_queued_run(self, client):
@@ -186,7 +186,7 @@ class TestApproval:
         q: Queue = Queue(maxsize=1)
         executor._approvals[run_id] = q
 
-        r = c.post(f"/api/runs/{run_id}/approve")
+        r = c.post(f"/api/runs/{run_id}/approve", json={})
         assert r.status_code == 200
         assert q.get_nowait() == "approve"
 
@@ -197,6 +197,105 @@ class TestApproval:
         q: Queue = Queue(maxsize=1)
         executor._approvals[run_id] = q
 
-        r = c.post(f"/api/runs/{run_id}/skip")
+        r = c.post(f"/api/runs/{run_id}/skip", json={})
         assert r.status_code == 200
         assert q.get_nowait() == "skip"
+
+
+class TestAuth:
+    def _make_cfg_with_token(self, token: str) -> Config:
+        cfg = _make_config(_make_watch("docs"))
+        cfg.globals.api_token = token
+        return cfg
+
+    def test_protected_route_no_token_returns_401(self):
+        from unittest.mock import MagicMock
+        rclone = MagicMock()
+        executor = Executor(rclone)
+        scheduler = MagicMock(spec=Scheduler)
+        cfg = self._make_cfg_with_token("secret123")
+        app = create_app(scheduler, executor, lambda: cfg)
+        c = TestClient(app, raise_server_exceptions=True)
+        r = c.get("/api/watches")
+        assert r.status_code == 401
+
+    def test_protected_route_wrong_token_returns_401(self):
+        from unittest.mock import MagicMock
+        rclone = MagicMock()
+        executor = Executor(rclone)
+        scheduler = MagicMock(spec=Scheduler)
+        cfg = self._make_cfg_with_token("secret123")
+        app = create_app(scheduler, executor, lambda: cfg)
+        c = TestClient(app, raise_server_exceptions=True)
+        r = c.get("/api/watches", headers={"Authorization": "Bearer wrongtoken"})
+        assert r.status_code == 401
+
+    def test_protected_route_correct_bearer_token(self):
+        from unittest.mock import MagicMock
+        rclone = MagicMock()
+        executor = Executor(rclone)
+        scheduler = MagicMock(spec=Scheduler)
+        cfg = self._make_cfg_with_token("secret123")
+        app = create_app(scheduler, executor, lambda: cfg)
+        c = TestClient(app, raise_server_exceptions=True)
+        r = c.get("/api/watches", headers={"Authorization": "Bearer secret123"})
+        assert r.status_code == 200
+
+    def test_protected_route_x_api_token_header(self):
+        from unittest.mock import MagicMock
+        rclone = MagicMock()
+        executor = Executor(rclone)
+        scheduler = MagicMock(spec=Scheduler)
+        cfg = self._make_cfg_with_token("secret123")
+        app = create_app(scheduler, executor, lambda: cfg)
+        c = TestClient(app, raise_server_exceptions=True)
+        r = c.get("/api/watches", headers={"X-API-Token": "secret123"})
+        assert r.status_code == 200
+
+    def test_health_exempt_from_auth(self):
+        from unittest.mock import MagicMock
+        rclone = MagicMock()
+        executor = Executor(rclone)
+        scheduler = MagicMock(spec=Scheduler)
+        cfg = self._make_cfg_with_token("secret123")
+        app = create_app(scheduler, executor, lambda: cfg)
+        c = TestClient(app, raise_server_exceptions=True)
+        r = c.get("/api/health")
+        assert r.status_code == 200
+
+    def test_no_token_configured_allows_all(self):
+        from unittest.mock import MagicMock
+        rclone = MagicMock()
+        executor = Executor(rclone)
+        scheduler = MagicMock(spec=Scheduler)
+        cfg = _make_config(_make_watch("docs"))
+        # api_token is None by default
+        app = create_app(scheduler, executor, lambda: cfg)
+        c = TestClient(app, raise_server_exceptions=True)
+        r = c.get("/api/watches")
+        assert r.status_code == 200
+
+
+class TestCSRF:
+    def test_post_without_json_content_type_rejected(self):
+        from unittest.mock import MagicMock
+        rclone = MagicMock()
+        executor = Executor(rclone)
+        scheduler = MagicMock(spec=Scheduler)
+        cfg = _make_config(_make_watch("docs"))
+        app = create_app(scheduler, executor, lambda: cfg)
+        c = TestClient(app, raise_server_exceptions=False)
+        # Send a form-encoded POST (simulating CSRF)
+        r = c.post("/api/watches/docs/run", content="watch=docs", headers={"content-type": "application/x-www-form-urlencoded"})
+        assert r.status_code == 415
+
+    def test_post_with_json_content_type_allowed(self):
+        from unittest.mock import MagicMock
+        rclone = MagicMock()
+        executor = Executor(rclone)
+        scheduler = MagicMock(spec=Scheduler)
+        cfg = _make_config(_make_watch("docs"))
+        app = create_app(scheduler, executor, lambda: cfg)
+        c = TestClient(app, raise_server_exceptions=True)
+        r = c.post("/api/watches/docs/run", json={})
+        assert r.status_code == 200
