@@ -347,6 +347,20 @@ def _reset_rollback() -> None:
 
 
 # ---------------------------------------------------------------------------
+# tui
+# ---------------------------------------------------------------------------
+
+@app.command()
+def tui(
+    host: str | None = typer.Option(None, help="daemon host"),
+    port: int | None = typer.Option(None, help="daemon port"),
+) -> None:
+    """Open the interactive terminal dashboard (requires a running daemon)."""
+    from .tui.app import DriftwatchTUI
+    DriftwatchTUI(host=host, port=port).run()
+
+
+# ---------------------------------------------------------------------------
 # watches
 # ---------------------------------------------------------------------------
 

@@ -37,6 +37,7 @@ and anything else you want to script. It runs on macOS and Linux.
   stream, interactive diff tree.
 - **HTTP API** (FastAPI) + **SSE** event stream.
 - **CLI** (`drift`) — thin client over the API.
+- **TUI** (`drift tui`) — interactive Textual dashboard: watches, live runs, event stream, approve/skip.
 - **Hooks** per watch: `pre_scout`, `pre_sync`, `post_sync`, `on_error`.
 - **Config hot-reload** on file save (or via `drift reset`).
 - **Background daemon mode** (`drift daemon`) with PID management and safe
@@ -76,6 +77,7 @@ drift runs -n 20                        # list the 20 most recent runs
 drift events                            # tail the live event stream (Ctrl-C to stop)
 drift approve <run_id>                  # approve a run awaiting approval
 drift skip    <run_id>                  # skip a run awaiting approval
+drift tui                               # open the interactive terminal dashboard
 ```
 
 ### Daemon lifecycle
@@ -106,7 +108,7 @@ bwlimit  = "10M"
 [watches.documents]
 source      = "~/Documents"
 destination = "backup:documents"         # rclone remote
-mode        = "archive"                  # mirror | archive | versioned
+mode        = "archive"                  # sync | copy | archive | versioned
 interval    = "6h"
 
 [watches.documents.rules]
@@ -117,6 +119,18 @@ require_approval_globs = ["Secrets/**"]
 [watches.documents.hooks]
 post_sync = "terminal-notifier -message 'Documents backed up'"
 ```
+
+### Sync modes
+
+| Mode | rclone command | Deletes at destination? | Notes |
+|---|---|---|---|
+| `sync` | `rclone sync` | Yes | Exact mirror — destination always matches source |
+| `copy` | `rclone copy` | **No** | Additive only — new/changed files copied, nothing removed |
+| `archive` | `rclone sync … --backup-dir` | Soft (moved) | Superseded files moved to `destination/archive/<timestamp>/` before sync |
+| `versioned` | `rclone sync … --backup-dir --suffix` | Soft (renamed) | Superseded files renamed with a timestamp suffix in a dated backup dir |
+
+Use `copy` when you want a pure accumulation remote — good for append-only logs,
+photo imports, or any destination you never want files removed from.
 
 Filter rules go in `~/.config/driftwatch/<watch>.filters` and are passed to
 rclone via `--filter-from`.
