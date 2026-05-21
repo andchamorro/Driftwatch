@@ -38,7 +38,12 @@ and anything else you want to script. It runs on macOS and Linux.
 - **HTTP API** (FastAPI) + **SSE** event stream.
 - **CLI** (`drift`) — thin client over the API.
 - **Hooks** per watch: `pre_scout`, `pre_sync`, `post_sync`, `on_error`.
-- **Config hot-reload** on file save.
+- **Config hot-reload** on file save (or via `drift reset`).
+- **Background daemon mode** (`drift daemon`) with PID management and safe
+  stop/reload lifecycle.
+- **Versioned config backups** — `drift reset` saves a timestamped snapshot
+  before installing a new config; `drift reset --rollback` restores the last
+  good backup.
 
 ## Install
 
@@ -57,17 +62,39 @@ uv pip install -e .
 ```bash
 drift init                              # writes ~/.config/driftwatch/driftwatch.toml
 $EDITOR ~/.config/driftwatch/driftwatch.toml
-drift serve                             # runs daemon + dashboard in foreground
+drift serve                             # foreground daemon + dashboard
+# — or —
+drift daemon                            # detached background daemon
 ```
 
 Open http://127.0.0.1:7733 in your browser. From another terminal:
 
 ```bash
-drift watches
-drift run documents
-drift runs -n 20
-drift events                            # tail live event stream
+drift watches                           # list watches (reads config directly)
+drift run documents                     # trigger an immediate run
+drift runs -n 20                        # list the 20 most recent runs
+drift events                            # tail the live event stream (Ctrl-C to stop)
+drift approve <run_id>                  # approve a run awaiting approval
+drift skip    <run_id>                  # skip a run awaiting approval
 ```
+
+### Daemon lifecycle
+
+```bash
+drift daemon                            # start in background (PID saved automatically)
+drift daemon --config /path/to/alt.toml # custom config path
+drift stop                              # graceful SIGTERM → waits 30 s → SIGKILL
+
+drift reset                             # send SIGHUP (reload current config in-place)
+drift reset --config new.toml           # validate → backup → install new config
+drift reset --rollback                  # restore most recent timestamped backup
+```
+
+Logs are written to `~/.local/share/driftwatch/driftwatch.log` by default;
+override with `drift daemon --log-file /path/to/app.log`.
+
+Config backups live in `~/.config/driftwatch/backups/` and are named
+`driftwatch-YYYYMMDD-HHMMSS.toml`.
 
 ## Configuration
 

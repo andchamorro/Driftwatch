@@ -9,12 +9,13 @@ DSL can be enriched later without changing this API.
 from __future__ import annotations
 
 import re
+import shutil
 import tomllib
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import CONFIG_DIR
+from . import BACKUP_DIR, CONFIG_DIR
 
 _SIZE_UNITS = {"B": 0, "K": 10, "M": 20, "G": 30, "T": 40}
 _SIZE_RE = re.compile(r"^\s*(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>[KMGT]?)B?\s*$", re.I)
@@ -163,6 +164,33 @@ def _load_watch(name: str, data: dict, globals_: GlobalConfig) -> Watch:
         rules=rules,
         hooks=dict(data.get("hooks", {})),
     )
+
+
+def backup_config(config_path: Path, backup_dir: Path = BACKUP_DIR) -> Path:
+    """Copy *config_path* into *backup_dir* with a timestamp suffix.
+
+    Returns the path of the backup file. Creates *backup_dir* if needed.
+    Raises *ConfigError* if *config_path* does not exist.
+    """
+    if not config_path.exists():
+        raise ConfigError(f"config not found: {config_path}")
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = backup_dir / f"{config_path.stem}-{stamp}{config_path.suffix}"
+    shutil.copy2(config_path, dest)
+    return dest
+
+
+def latest_backup(backup_dir: Path = BACKUP_DIR) -> Path | None:
+    """Return the most recently created backup file, or None if the backup dir is empty.
+
+    Sorting is by filename (which contains the creation timestamp) so it is not
+    affected by ``shutil.copy2`` preserving the source file's mtime.
+    """
+    if not backup_dir.exists():
+        return None
+    backups = sorted(backup_dir.glob("*.toml"), reverse=True)
+    return backups[0] if backups else None
 
 
 CONFIG_TEMPLATE = """\

@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import select
 
 from driftwatch.api.app import create_app
 from driftwatch.config import Config, GlobalConfig, Rules, Watch

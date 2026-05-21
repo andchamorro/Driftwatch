@@ -3,6 +3,9 @@
 Commands:
   drift init                  create config file at ~/.config/driftwatch/driftwatch.toml
   drift serve                 run the daemon (API + scheduler) in the foreground
+  drift daemon                run the daemon detached in the background
+  drift stop                  gracefully stop a background daemon
+  drift reset [--config F]    reload config (optionally installing a new one)
   drift watches               list watches from config
   drift run <name>            trigger a one-off run
   drift runs [--watch] [-n]   list recent runs
@@ -11,13 +14,17 @@ Commands:
   drift events                tail the live event stream
 
 The CLI talks to the daemon over its HTTP API for mutating commands.
-`drift init` and `drift serve` work without a running daemon.
+`drift init`, `drift serve`, and `drift daemon` work without a running daemon.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -25,12 +32,16 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from . import CONFIG_DIR, CONFIG_PATH
-from .config import CONFIG_TEMPLATE, Config
+from . import BACKUP_DIR, CONFIG_DIR, CONFIG_PATH, LOG_PATH, PID_PATH
+from .config import CONFIG_TEMPLATE, Config, ConfigError, backup_config, latest_backup
 
 app = typer.Typer(help="Driftwatch — plan-then-apply folder sync built on rclone.")
 console = Console()
 
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
 
 def _api_base(host: str | None, port: int | None) -> str:
     if host and port:
@@ -66,7 +77,24 @@ def _api(method: str, path: str, *, host=None, port=None, **kwargs) -> dict:
         return {}
 
 
-# ------------------------------------------------------------------ init
+def _read_pid() -> int | None:
+    try:
+        return int(PID_PATH.read_text().strip())
+    except Exception:
+        return None
+
+
+def _is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+
+
+# ---------------------------------------------------------------------------
+# init
+# ---------------------------------------------------------------------------
 
 @app.command()
 def init(force: bool = typer.Option(False, "--force", help="overwrite existing config")) -> None:
@@ -80,24 +108,247 @@ def init(force: bool = typer.Option(False, "--force", help="overwrite existing c
     console.print("Edit it, then run [bold]drift serve[/bold].")
 
 
-# ----------------------------------------------------------------- serve
+# ---------------------------------------------------------------------------
+# serve  (foreground)
+# ---------------------------------------------------------------------------
 
 @app.command()
 def serve(
     config: Path = typer.Option(CONFIG_PATH, "--config", "-c", help="path to config file"),  # noqa: B008
 ) -> None:
     """Run the Driftwatch daemon in the foreground."""
-    from .daemon import Daemon
+    from .daemon import Daemon, setup_logging
 
     if not config.exists():
         console.print(f"[red]No config at {config}. Run `drift init` first.[/red]")
         raise typer.Exit(1)
+
+    setup_logging()
     daemon = Daemon(config_path=config)
-    console.print(f"[green]Driftwatch listening on http://{daemon.current_config().globals.api_host}:{daemon.current_config().globals.api_port}[/green]")
+    console.print(
+        f"[green]Driftwatch listening on "
+        f"http://{daemon.current_config().globals.api_host}"
+        f":{daemon.current_config().globals.api_port}[/green]"
+    )
     daemon.serve()
 
 
-# -------------------------------------------------------------- watches
+# ---------------------------------------------------------------------------
+# daemon  (background)
+# ---------------------------------------------------------------------------
+
+@app.command()
+def daemon(
+    config: Path = typer.Option(CONFIG_PATH, "--config", "-c", help="path to config file"),  # noqa: B008
+    log_file: Path = typer.Option(LOG_PATH, "--log-file", "-l", help="log output path"),  # noqa: B008
+) -> None:
+    """Start the Driftwatch daemon in the background."""
+    if not config.exists():
+        console.print(f"[red]No config at {config}. Run `drift init` first.[/red]")
+        raise typer.Exit(1)
+
+    # Reject duplicate instances unless the old one is already dead
+    existing_pid = _read_pid()
+    if existing_pid is not None and _is_running(existing_pid):
+        console.print(
+            f"[yellow]Daemon is already running (PID {existing_pid}). "
+            "Use `drift stop` first.[/yellow]"
+        )
+        raise typer.Exit(1)
+
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    PID_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(log_file, "a") as lf:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "driftwatch", "serve", "--config", str(config)],
+            stdout=lf,
+            stderr=lf,
+            start_new_session=True,
+            close_fds=True,
+        )
+
+    # Give the child a moment to start, then verify it's alive
+    time.sleep(0.3)
+    if proc.poll() is not None:
+        console.print(f"[red]Daemon exited immediately (exit code {proc.returncode}). "
+                      f"Check logs: {log_file}[/red]")
+        raise typer.Exit(1)
+
+    console.print(f"[green]Daemon started (PID {proc.pid}).[/green]")
+    console.print(f"  Config : {config}")
+    console.print(f"  Logs   : {log_file}")
+    console.print("  Stop   : drift stop")
+
+
+# ---------------------------------------------------------------------------
+# stop
+# ---------------------------------------------------------------------------
+
+_STOP_TIMEOUT = 30  # seconds to wait for graceful shutdown
+
+
+@app.command()
+def stop() -> None:
+    """Gracefully stop a running Driftwatch daemon."""
+    pid = _read_pid()
+    if pid is None:
+        console.print("[yellow]No PID file found — daemon does not appear to be running.[/yellow]")
+        raise typer.Exit(1)
+
+    if not _is_running(pid):
+        console.print(f"[yellow]Stale PID file (PID {pid} is not running). Cleaning up.[/yellow]")
+        PID_PATH.unlink(missing_ok=True)
+        raise typer.Exit(1)
+
+    console.print(f"Sending SIGTERM to daemon (PID {pid})…")
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        console.print("[yellow]Process vanished before SIGTERM was sent.[/yellow]")
+        PID_PATH.unlink(missing_ok=True)
+        raise typer.Exit(0) from None
+
+    # Wait for graceful shutdown
+    deadline = time.monotonic() + _STOP_TIMEOUT
+    while time.monotonic() < deadline:
+        if not _is_running(pid):
+            console.print(f"[green]Daemon (PID {pid}) stopped.[/green]")
+            PID_PATH.unlink(missing_ok=True)
+            raise typer.Exit(0)
+        time.sleep(0.5)
+
+    # Timed out — escalate to SIGKILL
+    console.print(
+        f"[yellow]Daemon did not stop after {_STOP_TIMEOUT}s. Sending SIGKILL.[/yellow]"
+    )
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    PID_PATH.unlink(missing_ok=True)
+    console.print("[green]Daemon killed.[/green]")
+
+
+# ---------------------------------------------------------------------------
+# reset
+# ---------------------------------------------------------------------------
+
+@app.command()
+def reset(
+    config_file: Path | None = typer.Option(  # noqa: B008
+        None, "--config", "-c",
+        help="New config to install. Omit to reload the current config in-place.",
+    ),
+    rollback: bool = typer.Option(  # noqa: B008
+        False, "--rollback",
+        help="Restore the most recent config backup instead of installing a new one.",
+    ),
+) -> None:
+    """Reload the daemon config, optionally installing a new or rolled-back config.
+
+    When --config is given the new file is validated first; if validation fails
+    the current config is left untouched and the daemon keeps running. On
+    success the current config is backed up before the new one is installed.
+
+    When --rollback is given the most recent timestamped backup is restored.
+
+    With no options a reload signal is sent to the running daemon so it re-reads
+    the existing config file.
+    """
+    if rollback and config_file:
+        console.print("[red]Error: --rollback and --config are mutually exclusive.[/red]")
+        raise typer.Exit(1)
+
+    if rollback:
+        _reset_rollback()
+        return
+
+    if config_file:
+        _reset_install(config_file)
+        return
+
+    # No args: just signal the daemon to reload
+    _signal_reload()
+
+
+def _signal_reload() -> None:
+    """Send SIGHUP (or a best-effort equivalent) to the running daemon."""
+    if not hasattr(signal, "SIGHUP"):
+        console.print(
+            "[yellow]SIGHUP not available on this platform. "
+            "Edit the config file to trigger an auto-reload.[/yellow]"
+        )
+        raise typer.Exit(1)
+
+    pid = _read_pid()
+    if pid is None:
+        console.print("[yellow]No running daemon found (no PID file).[/yellow]")
+        raise typer.Exit(1)
+
+    if not _is_running(pid):
+        console.print(f"[yellow]Stale PID file — PID {pid} is not running.[/yellow]")
+        raise typer.Exit(1)
+
+    os.kill(pid, signal.SIGHUP)
+    console.print(f"[green]Reload signal sent to daemon (PID {pid}).[/green]")
+
+
+def _reset_install(new_config: Path) -> None:
+    """Validate, backup, and install a new config; daemon picks it up automatically."""
+    if not new_config.exists():
+        console.print(f"[red]Error: {new_config} does not exist.[/red]")
+        raise typer.Exit(1)
+
+    # --- Validate ---
+    try:
+        Config.load(new_config)
+    except ConfigError as exc:
+        console.print(f"[red]Error: config validation failed:[/red] {exc}")
+        raise typer.Exit(1) from None
+    except Exception as exc:
+        console.print(f"[red]Error: could not parse config:[/red] {exc}")
+        raise typer.Exit(1) from None
+
+    # --- Backup current ---
+    if CONFIG_PATH.exists():
+        try:
+            backed_up = backup_config(CONFIG_PATH)
+            console.print(f"[dim]Backed up current config → {backed_up}[/dim]")
+        except Exception as exc:
+            console.print(f"[yellow]Warning: could not create backup: {exc}[/yellow]")
+
+    # --- Install ---
+    import shutil
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(new_config, CONFIG_PATH)
+    console.print(f"[green]Installed new config from {new_config}.[/green]")
+    console.print("[dim]The daemon will reload automatically (config file watcher).[/dim]")
+
+
+def _reset_rollback() -> None:
+    """Restore the most recently backed-up config and signal the daemon to reload."""
+    backup = latest_backup(BACKUP_DIR)
+    if backup is None:
+        console.print("[yellow]No config backups found.[/yellow]")
+        raise typer.Exit(1)
+
+    # Validate the backup (should always pass, but be safe)
+    try:
+        Config.load(backup)
+    except Exception as exc:
+        console.print(f"[red]Backup {backup} failed validation: {exc}[/red]")
+        raise typer.Exit(1) from None
+
+    import shutil
+    shutil.copy2(backup, CONFIG_PATH)
+    console.print(f"[green]Rolled back config from {backup}.[/green]")
+    console.print("[dim]The daemon will reload automatically (config file watcher).[/dim]")
+
+
+# ---------------------------------------------------------------------------
+# watches
+# ---------------------------------------------------------------------------
 
 @app.command()
 def watches() -> None:
@@ -125,7 +376,9 @@ def watches() -> None:
     console.print(t)
 
 
-# ------------------------------------------------------------------ run
+# ---------------------------------------------------------------------------
+# run
+# ---------------------------------------------------------------------------
 
 @app.command()
 def run(
@@ -137,7 +390,9 @@ def run(
     console.print(f"[green]Triggered:[/green] {resp}")
 
 
-# ----------------------------------------------------------------- runs
+# ---------------------------------------------------------------------------
+# runs
+# ---------------------------------------------------------------------------
 
 @app.command()
 def runs(
@@ -166,7 +421,9 @@ def runs(
     console.print(t)
 
 
-# -------------------------------------------------------------- approve
+# ---------------------------------------------------------------------------
+# approve / skip
+# ---------------------------------------------------------------------------
 
 @app.command()
 def approve(
@@ -174,7 +431,7 @@ def approve(
     host: str | None = typer.Option(None), port: int | None = typer.Option(None),
 ) -> None:
     """Approve an awaiting run."""
-    _api("POST", f"/api/runs/{run_id}/approve", host=host, port=port)
+    _api("POST", f"/api/runs/{run_id}/approve", host=host, port=port, json={})
     console.print(f"[green]Run {run_id} approved.[/green]")
 
 
@@ -184,11 +441,13 @@ def skip(
     host: str | None = typer.Option(None), port: int | None = typer.Option(None),
 ) -> None:
     """Skip an awaiting run."""
-    _api("POST", f"/api/runs/{run_id}/skip", host=host, port=port)
+    _api("POST", f"/api/runs/{run_id}/skip", host=host, port=port, json={})
     console.print(f"[yellow]Run {run_id} skipped.[/yellow]")
 
 
-# -------------------------------------------------------------- events
+# ---------------------------------------------------------------------------
+# events
+# ---------------------------------------------------------------------------
 
 @app.command()
 def events(
@@ -212,7 +471,9 @@ def events(
         raise typer.Exit(1) from None
 
 
-# -------------------------------------------------------------- version
+# ---------------------------------------------------------------------------
+# version
+# ---------------------------------------------------------------------------
 
 @app.command()
 def version() -> None:

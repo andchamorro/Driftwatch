@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import signal
 import threading
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 import uvicorn
 from watchfiles import watch
 
-from . import CONFIG_PATH
+from . import CONFIG_PATH, PID_PATH
 from .api.app import create_app
 from .config import Config
 from .engine.events import BUS
@@ -23,6 +24,63 @@ from .state.models import Phase, Run
 
 log = logging.getLogger(__name__)
 
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+def setup_logging(log_path: Path | None = None, *, level: int = logging.INFO) -> None:
+    """Configure root-level logging.
+
+    When *log_path* is provided (daemon mode) output goes to the file AND stderr.
+    When omitted (serve mode) output goes to stderr only.
+    """
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(log_path))
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(name)-24s %(levelname)s %(message)s",
+        handlers=handlers,
+        force=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# PID file helpers
+# ---------------------------------------------------------------------------
+
+def write_pid(path: Path = PID_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(os.getpid()))
+
+
+def remove_pid(path: Path = PID_PATH) -> None:
+    path.unlink(missing_ok=True)
+
+
+def read_pid(path: Path = PID_PATH) -> int | None:
+    try:
+        return int(path.read_text().strip())
+    except Exception:
+        return None
+
+
+def is_running(pid: int) -> bool:
+    """Return True if a process with *pid* exists (signal 0 probe)."""
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Startup helpers
+# ---------------------------------------------------------------------------
 
 def _abort_orphaned_runs() -> None:
     """On startup, abort any run left stuck in AWAITING_APPROVAL from a prior session."""
@@ -40,6 +98,10 @@ def _abort_orphaned_runs() -> None:
             log.warning("aborted %d orphaned run(s) left awaiting approval", len(orphans))
 
 
+# ---------------------------------------------------------------------------
+# Daemon
+# ---------------------------------------------------------------------------
+
 class Daemon:
     def __init__(self, config_path: Path = CONFIG_PATH):
         self.config_path = config_path
@@ -56,8 +118,9 @@ class Daemon:
 
     def reload(self) -> None:
         try:
-            self._config = Config.load(self.config_path)
-            self.scheduler.apply(self._config)
+            new_cfg = Config.load(self.config_path)
+            self._config = new_cfg
+            self.scheduler.apply(new_cfg)
             log.info("reloaded config from %s", self.config_path)
         except Exception:
             log.exception("config reload failed; keeping previous config")
@@ -68,6 +131,9 @@ class Daemon:
                 self.reload()
 
     def serve(self) -> None:
+        write_pid()
+        log.info("daemon starting (PID %d)", os.getpid())
+
         self.scheduler.start()
         self.scheduler.apply(self._config)
 
@@ -85,17 +151,26 @@ class Daemon:
         )
         server = uvicorn.Server(uv_config)
 
-        def _signal(_sig, _frame):
-            log.info("shutdown signal received")
+        def _shutdown(_sig, _frame):
+            log.info("shutdown signal received (signal %d)", _sig)
             server.should_exit = True
             self._stop.set()
 
-        signal.signal(signal.SIGINT, _signal)
-        signal.signal(signal.SIGTERM, _signal)
+        def _reload(_sig, _frame):
+            log.info("SIGHUP received — reloading config")
+            threading.Thread(target=self.reload, daemon=True).start()
+
+        signal.signal(signal.SIGINT, _shutdown)
+        signal.signal(signal.SIGTERM, _shutdown)
+        # SIGHUP is POSIX-only; skip gracefully on Windows
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, _reload)
 
         try:
             server.run()
         finally:
             self.scheduler.shutdown()
             self._stop.set()
+            remove_pid()
+            log.info("daemon stopped")
             BUS.publish("daemon.stopped")
