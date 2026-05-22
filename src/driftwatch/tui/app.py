@@ -257,7 +257,6 @@ class DriftwatchTUI(App[None]):
         await self._load_watches()
         await self._load_runs()
 
-    @work(exclusive=True, group="watches")
     async def _load_watches(self) -> None:
         try:
             data: list[dict] = await self._get("/api/watches")
@@ -280,7 +279,6 @@ class DriftwatchTUI(App[None]):
         n = len(data)
         self._set_status(f"[green]● Connected[/green]  {n} watch{'es' if n != 1 else ''}")
 
-    @work(exclusive=True, group="runs")
     async def _load_runs(self) -> None:
         try:
             data: list[dict] = await self._get("/api/runs?limit=30")
@@ -366,9 +364,9 @@ class DriftwatchTUI(App[None]):
                     {"id": run_id, "watch": watch_name, "phase": "scouting", "planned_bytes": 0},
                 )
 
-        # Config reload — refresh watches
+        # Config reload — refresh watches and runs
         if kind == "config.applied":
-            self._load_watches()
+            self._do_refresh()
 
     # ---------------------------------------------------------------------------
     # Row selection tracking
