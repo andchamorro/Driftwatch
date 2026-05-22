@@ -10,11 +10,15 @@ from datetime import UTC, datetime
 from queue import Empty, Queue
 from typing import Literal
 
+from .. import HOOKS_PATH
 from ..config import Watch
 from ..state.db import session
 from ..state.models import Phase, ProgressSample, Run
 from . import rules as rules_engine
 from .events import BUS
+from .hook_rules import HookEvent
+from .hook_rules import load as load_hook_rules
+from .hook_rules import run_event as run_hook_event
 from .rclone import Progress, RcloneClient, RcloneError
 from .tree import ChangePlan
 
@@ -34,6 +38,8 @@ class Executor:
         self._locks: dict[str, threading.Lock] = {}
         # per-run approval channels for awaiting user input
         self._approvals: dict[int, Queue[ApprovalDecision]] = {}
+        # declarative hook rules from hooks.toml (reloaded on demand)
+        self._hook_rules: dict[str, HookEvent] = _reload_hook_rules()
 
     # ------------------------------------------------------------------
     # Public API
@@ -232,15 +238,30 @@ class Executor:
             error=error,
         )
 
+    def reload_hook_rules(self) -> None:
+        """Re-read hooks.toml from disk. Called by the daemon on config reload."""
+        self._hook_rules = _reload_hook_rules()
+
     def _run_hook(self, watch: Watch, event: str, run_id: int) -> None:
+        # 1. Legacy inline hook from driftwatch.toml (fire-and-forget, unchanged).
         cmd = watch.hooks.get(event)
-        if not cmd:
-            return
-        log.info("running hook %s for %s (run %d)", event, watch.name, run_id)
-        try:
-            subprocess.Popen(shlex.split(cmd), env=_hook_env(watch, event, run_id))
-        except Exception:
-            log.exception("hook %s failed", event)
+        if cmd:
+            log.info("running inline hook %s for %s (run %d)", event, watch.name, run_id)
+            try:
+                subprocess.Popen(shlex.split(cmd), env=_hook_env(watch, event, run_id))
+            except Exception:
+                log.exception("inline hook %s failed", event)
+
+        # 2. Declarative rules from hooks.toml (blocking by default).
+        run_hook_event(self._hook_rules, watch, event, run_id)
+
+
+def _reload_hook_rules() -> dict[str, HookEvent]:
+    try:
+        return load_hook_rules(HOOKS_PATH)
+    except Exception:
+        log.exception("failed to load %s; hook rules disabled", HOOKS_PATH)
+        return {}
 
 
 def _hook_env(watch: Watch, event: str, run_id: int) -> dict[str, str]:

@@ -121,6 +121,7 @@ class Daemon:
             new_cfg = Config.load(self.config_path)
             self._config = new_cfg
             self.scheduler.apply(new_cfg)
+            self.executor.reload_hook_rules()
             log.info("reloaded config from %s", self.config_path)
         except Exception:
             log.exception("config reload failed; keeping previous config")

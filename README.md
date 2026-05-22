@@ -169,6 +169,80 @@ photo imports, or any destination you never want files removed from.
 The file is passed to rclone as `--filter-from` and follows standard
 [rclone filter syntax](https://rclone.org/filtering/).
 
+### Hook rules (`hooks.toml`)
+
+For more complex, reusable hooks — running commands against specific directories
+or globs, parallel execution, watching multiple watches — create
+`~/.config/driftwatch/hooks.toml`.  The legacy `[watches.<name>.hooks]` keys in
+`driftwatch.toml` are still supported and run first; `hooks.toml` rules are
+additive.
+
+```toml
+# ~/.config/driftwatch/hooks.toml
+
+# ── Commands run before the sync phase ───────────────────────────────────────
+[pre_sync]
+parallel = false          # run commands sequentially (default)
+
+  # Compress project dirs into tarballs before syncing
+  [pre_sync.commands.compress-projects]
+  watches  = ["documents"]          # omit to apply to all watches
+  targets  = [
+      "~/Documents/Projects",
+      "~/Documents/Work",
+  ]
+  run      = "tar -czf {target}.tar.gz {target}"
+  wait     = true                   # block until tar finishes (default)
+  timeout  = 120                    # seconds; omit for no timeout
+
+  # Compress raw photos before syncing the photos watch
+  [pre_sync.commands.compress-raw]
+  watches  = ["photos"]
+  targets  = ["~/Pictures/RAW"]
+  run      = "tar -czf /tmp/{target_name}.tar.gz {target}"
+  wait     = true
+
+# ── Commands run after sync completes ────────────────────────────────────────
+[post_sync]
+parallel = true           # notify and index at the same time
+
+  [post_sync.commands.desktop-notify]
+  run  = "terminal-notifier -message '{watch} synced'"
+  wait = false            # fire-and-forget
+
+  [post_sync.commands.update-spotlight]
+  watches = ["documents"]
+  run     = "mdimport {source}"
+  wait    = false
+
+# ── Commands run on any error ─────────────────────────────────────────────────
+[on_error]
+  [on_error.commands.alert]
+  run = "osascript -e 'display notification \"Sync failed: {watch}\" with title \"Driftwatch\"'"
+```
+
+**Template variables** available in `run`:
+
+| Variable | Value |
+|---|---|
+| `{target}` | Resolved path for each glob match (one command invocation per match) |
+| `{target_name}` | Basename of `{target}` |
+| `{watch}` | Watch name |
+| `{source}` | Watch source path |
+| `{destination}` | Watch destination remote |
+| `{event}` | Lifecycle event (`pre_sync`, etc.) |
+| `{run_id}` | Run ID (integer as string) |
+
+Unknown variables are left as-is (`{my_var}` → `{my_var}`).
+
+**Execution order per event:**
+
+1. Inline hook from `[watches.<name>.hooks]` in `driftwatch.toml` (fire-and-forget, unchanged).
+2. `hooks.toml` commands in definition order (sequential) or concurrently (`parallel = true`).
+
+Hook rules are reloaded automatically whenever the daemon reloads its config
+(file save, `drift reset`, or `SIGHUP`).
+
 ## HTTP API
 
 | Method | Path                              | Purpose                         |
