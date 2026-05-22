@@ -10,6 +10,7 @@ from driftwatch.config import Rules, Watch
 from driftwatch.engine.hook_rules import (
     HookCommand,
     HookEvent,
+    _load_project_targets,
     _render,
     _resolve_targets,
     load,
@@ -120,6 +121,76 @@ targets = ["/tmp"]
 """)
         hooks = load(p)
         assert hooks["pre_sync"].commands == []
+
+    def test_project_config_parsed(self, tmp_path: Path):
+        p = _write_hooks(tmp_path, """
+[pre_sync]
+[pre_sync.commands.compress]
+run = "tar -czf {target}.tar.gz {target}"
+project_config = "{source}/.driftwatch.toml"
+targets_key = "compress.targets"
+""")
+        hooks = load(p)
+        cmd = hooks["pre_sync"].commands[0]
+        assert cmd.project_config == "{source}/.driftwatch.toml"
+        assert cmd.targets_key == "compress.targets"
+
+    def test_targets_key_default(self, tmp_path: Path):
+        p = _write_hooks(tmp_path, """
+[pre_sync]
+[pre_sync.commands.compress]
+run = "echo hi"
+project_config = "{source}/.driftwatch.toml"
+""")
+        hooks = load(p)
+        assert hooks["pre_sync"].commands[0].targets_key == "compress.targets"
+
+
+# ---------------------------------------------------------------------------
+# _load_project_targets()
+# ---------------------------------------------------------------------------
+
+class TestLoadProjectTargets:
+    def _write_project_cfg(self, tmp_path: Path, content: str) -> Path:
+        p = tmp_path / ".driftwatch.toml"
+        p.write_text(content)
+        return p
+
+    def test_reads_targets(self, tmp_path: Path):
+        self._write_project_cfg(tmp_path, """
+[compress]
+targets = ["results", "data/outputs"]
+""")
+        result = _load_project_targets(str(tmp_path / ".driftwatch.toml"), "compress.targets")
+        assert result == ["results", "data/outputs"]
+
+    def test_missing_file_returns_empty(self, tmp_path: Path):
+        result = _load_project_targets(str(tmp_path / "nonexistent.toml"), "compress.targets")
+        assert result == []
+
+    def test_missing_key_returns_empty(self, tmp_path: Path):
+        self._write_project_cfg(tmp_path, "[compress]\n")
+        result = _load_project_targets(str(tmp_path / ".driftwatch.toml"), "compress.targets")
+        assert result == []
+
+    def test_wrong_type_returns_empty(self, tmp_path: Path):
+        self._write_project_cfg(tmp_path, '[compress]\ntargets = "not-a-list"\n')
+        result = _load_project_targets(str(tmp_path / ".driftwatch.toml"), "compress.targets")
+        assert result == []
+
+    def test_nested_key_navigation(self, tmp_path: Path):
+        self._write_project_cfg(tmp_path, """
+[a.b]
+c = ["x", "y"]
+""")
+        result = _load_project_targets(str(tmp_path / ".driftwatch.toml"), "a.b.c")
+        assert result == ["x", "y"]
+
+    def test_intermediate_key_not_dict(self, tmp_path: Path):
+        self._write_project_cfg(tmp_path, '[compress]\ntargets = ["results"]\n')
+        # "compress.targets.extra" — targets is a list, not a dict
+        result = _load_project_targets(str(tmp_path / ".driftwatch.toml"), "compress.targets.extra")
+        assert result == []
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +343,29 @@ class TestRunEvent:
             mock_run.return_value = MagicMock(returncode=1)
             run_event(hooks, watch, "pre_sync", 1)
         mock_log.warning.assert_called()
+
+    def test_project_config_targets_used(self, tmp_path: Path):
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "results").mkdir()
+        # Write a per-project config inside the source dir
+        (src / ".driftwatch.toml").write_text('[compress]\ntargets = ["results"]\n')
+        watch = _watch(name="docs", source=src)
+        hooks = {
+            "pre_sync": HookEvent(commands=[
+                HookCommand(
+                    name="compress",
+                    run="tar -czf {target}.tar.gz {target}",
+                    project_config="{source}/.driftwatch.toml",
+                    targets_key="compress.targets",
+                ),
+            ])
+        }
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0)
+            run_event(hooks, watch, "pre_sync", 1)
+        # One invocation for the single "results" target
+        assert mock_run.call_count == 1
 
     def test_timeout_triggers_error_log(self, tmp_path: Path):
         watch = _watch(tmp_path=tmp_path)

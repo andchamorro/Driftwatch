@@ -12,6 +12,9 @@ File format (lefthook-style)
           "~/Documents/Projects",
           "~/Documents/Work",
       ]
+      # Alternatively, read targets from a per-project config file:
+      project_config = "{source}/.driftwatch.toml"
+      targets_key    = "compress.targets"   # dotted TOML key; default "compress.targets"
       run     = "tar -czf {target}.tar.gz {target}"
       wait    = true                        # block until done (default)
       timeout = 120                         # seconds; omit = no timeout
@@ -23,7 +26,18 @@ File format (lefthook-style)
 
 Supported events:  pre_scout  pre_sync  post_sync  on_error
 
-Template variables available in `run`:
+Per-project config (.driftwatch.toml)
+--------------------------------------
+Any watch's source directory can contain a `.driftwatch.toml` that holds
+project-specific settings.  Hook commands reference it via `project_config`
+and `targets_key`.  The file is designed to grow — sections beyond `compress`
+can be added freely and are ignored by rules that don't reference them.
+
+    # ~/Development/MyProject/.driftwatch.toml
+    [compress]
+    targets = ["results", "data/outputs"]
+
+Template variables available in `run` and `project_config`:
   {target}       resolved target path (one per glob match)
   {target_name}  basename of {target}
   {watch}        watch name
@@ -67,8 +81,10 @@ VALID_EVENTS = frozenset({"pre_scout", "pre_sync", "post_sync", "on_error"})
 class HookCommand:
     name: str
     run: str
-    watches: list[str] = field(default_factory=list)  # empty = all watches
-    targets: list[str] = field(default_factory=list)  # glob patterns; empty = run once
+    watches: list[str] = field(default_factory=list)    # empty = all watches
+    targets: list[str] = field(default_factory=list)    # inline glob patterns
+    project_config: str | None = None                   # path template to per-project .driftwatch.toml
+    targets_key: str = "compress.targets"               # dotted TOML key to read from project_config
     wait: bool = True
     timeout: int | None = None
 
@@ -109,6 +125,8 @@ def load(path: Path) -> dict[str, HookEvent]:
                 run=cmd_data["run"],
                 watches=list(cmd_data.get("watches", [])),
                 targets=list(cmd_data.get("targets", [])),
+                project_config=cmd_data.get("project_config") or None,
+                targets_key=cmd_data.get("targets_key", "compress.targets"),
                 wait=bool(cmd_data.get("wait", True)),
                 timeout=cmd_data.get("timeout"),
             ))
@@ -179,7 +197,14 @@ def _run_command(
         "target_name": "",
     }
 
-    targets = _resolve_targets(cmd.targets, watch)
+    all_target_patterns = list(cmd.targets)
+    if cmd.project_config:
+        rendered_cfg_path = _render(cmd.project_config, base_vars)
+        all_target_patterns.extend(
+            _load_project_targets(rendered_cfg_path, cmd.targets_key)
+        )
+
+    targets = _resolve_targets(all_target_patterns, watch)
 
     if not targets:
         # No targets — run once without {target} substitution.
@@ -229,6 +254,45 @@ def _exec(cmd: HookCommand, rendered: str, watch: Watch, event: str) -> None:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _load_project_targets(config_path: str, dotted_key: str) -> list[str]:
+    """Read a list of target paths from *dotted_key* inside a per-project TOML file.
+
+    The dotted key is walked segment by segment (e.g. "compress.targets" →
+    data["compress"]["targets"]).  Returns an empty list if the file is missing,
+    the key doesn't exist, or the value isn't a list.
+    """
+    p = Path(os.path.expanduser(config_path))
+    if not p.exists():
+        log.debug("project config %s not found; skipping project targets", p)
+        return []
+    try:
+        with p.open("rb") as f:
+            data: dict = tomllib.load(f)
+    except Exception as exc:
+        log.warning("failed to read project config %s: %s", p, exc)
+        return []
+
+    node: object = data
+    for segment in dotted_key.split("."):
+        if not isinstance(node, dict):
+            log.warning(
+                "project config %s: key %r not found (stopped at %r)", p, dotted_key, segment
+            )
+            return []
+        node = node.get(segment)  # type: ignore[assignment]
+        if node is None:
+            log.debug("project config %s: key %r not present", p, dotted_key)
+            return []
+
+    if not isinstance(node, list):
+        log.warning(
+            "project config %s: key %r is %s, expected list", p, dotted_key, type(node).__name__
+        )
+        return []
+
+    return [str(t) for t in node if t]
+
 
 def _resolve_targets(patterns: list[str], watch: Watch) -> list[str]:
     """Expand glob patterns. Relative paths are anchored to watch.source."""
