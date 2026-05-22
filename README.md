@@ -37,7 +37,7 @@ and anything else you want to script. It runs on macOS and Linux.
   stream, interactive diff tree.
 - **HTTP API** (FastAPI) + **SSE** event stream.
 - **CLI** (`drift`) — thin client over the API.
-- **TUI** (`drift tui`) — interactive Textual dashboard: watches, live runs, event stream, approve/skip.
+- **TUI** (`drift tui`) — interactive Textual dashboard: watches, live runs with live progress bar, approve/skip/delete, rclone PID column.
 - **Hooks** per watch: `pre_scout`, `pre_sync`, `post_sync`, `on_error`.
 - **Config hot-reload** on file save (or via `drift reset`).
 - **Background daemon mode** (`drift daemon`) with PID management and safe
@@ -48,6 +48,13 @@ and anything else you want to script. It runs on macOS and Linux.
 - **Per-project config** — drop a `.driftwatch.toml` in any watch source dir
   to declare project-specific compression targets (`[compress]`) and rclone
   sync exclusions (`[sync] exclude`), without touching shared config files.
+- **Live progress bar** — sync progress (bytes transferred, %, speed, ETA)
+  streamed via SSE and rendered in-place in the TUI and web dashboard.
+- **rclone PID tracking** — the PID of the active rclone process is stored in
+  the run record and exposed via the API, TUI column, and web badge.
+- **Run deletion** — completed/failed/skipped runs can be deleted via
+  `DELETE /api/runs/{id}`, the `d` key in the TUI, or the `×` button in the
+  web dashboard.
 
 ## Install
 
@@ -81,6 +88,8 @@ drift events                            # tail the live event stream (Ctrl-C to 
 drift approve <run_id>                  # approve a run awaiting approval
 drift skip    <run_id>                  # skip a run awaiting approval
 drift tui                               # open the interactive terminal dashboard
+                                        #   r  trigger run   a  approve   s  skip
+                                        #   d  delete run    R  refresh   q  quit
 ```
 
 ### Daemon lifecycle
@@ -302,18 +311,38 @@ plan already reflects what will actually be uploaded.
 
 ## HTTP API
 
-| Method | Path                              | Purpose                         |
-|-------:|-----------------------------------|---------------------------------|
-| GET    | `/api/health`                     | liveness                        |
-| GET    | `/api/watches`                    | list watches                    |
-| GET    | `/api/watches/{name}`             | watch detail                    |
-| POST   | `/api/watches/{name}/run`         | trigger run                     |
-| GET    | `/api/runs?watch=&limit=`         | recent runs                     |
-| GET    | `/api/runs/{id}`                  | run detail + progress samples   |
-| GET    | `/api/runs/{id}/tree`             | change tree                     |
-| POST   | `/api/runs/{id}/approve`          | approve an awaiting run         |
-| POST   | `/api/runs/{id}/skip`             | skip an awaiting run            |
-| GET    | `/api/events`                     | SSE stream                      |
+| Method   | Path                              | Purpose                                      |
+|---------:|-----------------------------------|----------------------------------------------|
+| GET      | `/api/health`                     | liveness                                     |
+| GET      | `/api/watches`                    | list watches                                 |
+| GET      | `/api/watches/{name}`             | watch detail                                 |
+| POST     | `/api/watches/{name}/run`         | trigger run                                  |
+| GET      | `/api/runs?watch=&limit=`         | recent runs (includes `rclone_pid`)          |
+| GET      | `/api/runs/{id}`                  | run detail + progress samples                |
+| GET      | `/api/runs/{id}/tree`             | change tree                                  |
+| POST     | `/api/runs/{id}/approve`          | approve an awaiting run                      |
+| POST     | `/api/runs/{id}/skip`             | skip an awaiting run                         |
+| DELETE   | `/api/runs/{id}`                  | delete a completed/failed/skipped run        |
+| GET      | `/api/events`                     | SSE stream                                   |
+
+### SSE event kinds
+
+| Event | Payload fields |
+|---|---|
+| `run.started` | `run_id`, `watch`, `trigger` |
+| `run.scouting` | `run_id`, `watch` |
+| `run.scouted` | `run_id`, `watch`, `bytes`, `added`, `modified`, `deleted` |
+| `run.awaiting_approval` | `run_id`, `watch`, `reasons`, `bytes` |
+| `run.syncing` | `run_id`, `watch`, `total_bytes` |
+| `run.progress` | `run_id`, `watch`, `transferred_bytes`, `total_bytes`, `eta_seconds`, `speed_bps` |
+| `run.rclone_pid` | `run_id`, `watch`, `pid` |
+| `run.completed` | `run_id` |
+| `run.failed` | `run_id`, `error` |
+| `run.skipped` | `run_id` |
+| `run.deleted` | `run_id` |
+| `config.applied` | — |
+| `daemon.started` | — |
+| `daemon.stopped` | — |
 
 ## Hook environment
 
