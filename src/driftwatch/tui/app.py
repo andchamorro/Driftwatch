@@ -56,6 +56,9 @@ _PHASE = {
     "aborted":           ("red",         "✗"),
 }
 
+_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_TERMINAL_PHASES = {"completed", "failed", "skipped", "aborted"}
+
 # Events that carry a run phase update
 _EVENT_PHASE: dict[str, str] = {
     "run.started":           "scouting",
@@ -93,14 +96,23 @@ def _progress_text(
     transferred: int,
     total: int,
     speed: float | None = None,
+    frame: int = 0,
 ) -> Text:
+    spinner = _SPINNER[frame % len(_SPINNER)]
+    t = Text()
+    t.append(spinner + " ", style="cyan")
     if total > 0:
         pct = min(100.0, transferred / total * 100)
-        filled = round(pct / 100 * 8)
-        bar = "█" * filled + "░" * (8 - filled)
-        speed_str = f"  {_fmt_bytes(speed)}/s" if speed and speed > 0 else ""
-        return Text(f"{bar} {pct:.0f}%{speed_str}", style="cyan")
-    return Text("—", style="dim")
+        filled = round(pct / 100 * 10)
+        t.append("█" * filled, style="cyan")
+        t.append("░" * (10 - filled), style="dim")
+        t.append(f" {pct:.0f}%", style="bold cyan")
+        if speed and speed > 0:
+            t.append(f"  {_fmt_bytes(speed)}/s", style="dim")
+    else:
+        t.append("░░░░░░░░░░", style="dim")
+        t.append(" starting…", style="dim italic")
+    return t
 
 
 def _interval_label(seconds: float | None) -> str:
@@ -189,6 +201,8 @@ class DriftwatchTUI(App[None]):
     _selected_run_id: reactive[int | None] = reactive(None)
     _known_runs: dict[int, str]                              # run_id -> row key
     _last_progress: dict[int, tuple[int, int, float | None]] # run_id -> (transferred, total, speed)
+    _syncing_runs: set[int]                                  # run_ids currently in syncing phase
+    _anim_frame: int                                         # spinner frame counter
 
     # ---------------------------------------------------------------------------
     # Init
@@ -198,6 +212,8 @@ class DriftwatchTUI(App[None]):
         super().__init__()
         self._known_runs = {}
         self._last_progress = {}
+        self._syncing_runs = set()
+        self._anim_frame = 0
         try:
             cfg = Config.load(CONFIG_PATH)
             self._base = f"http://{cfg.globals.api_host}:{cfg.globals.api_port}"
@@ -249,6 +265,7 @@ class DriftwatchTUI(App[None]):
 
         self._do_refresh()
         self._stream_events()
+        self.set_interval(0.15, self._tick_animation)
 
     # ---------------------------------------------------------------------------
     # HTTP helpers
@@ -327,8 +344,11 @@ class DriftwatchTUI(App[None]):
         planned = run.get("planned_bytes") or 0
         pid = run.get("rclone_pid")
 
-        if phase == "completed" and transferred:
-            progress_cell: Text = Text(f"✓ {_fmt_bytes(transferred)}", style="green")
+        if phase == "syncing":
+            self._syncing_runs.add(run_id)
+            progress_cell: Text = _progress_text(transferred, planned, None, self._anim_frame)
+        elif phase == "completed" and transferred:
+            progress_cell = Text(f"✓ {_fmt_bytes(transferred)}", style="green")
         elif phase in ("failed", "skipped", "aborted"):
             progress_cell = Text("—", style="dim")
         elif planned:
@@ -354,14 +374,19 @@ class DriftwatchTUI(App[None]):
             table.update_cell(str(run_id), "phase", _phase_text(phase), update_width=False)
         except Exception:
             pass
-        # On terminal phases, finalize the progress cell and clear PID
-        if phase == "completed":
-            prog = self._last_progress.get(run_id)
-            if prog:
-                transferred, _, _ = prog
-                self._set_cell(table, run_id, "progress", Text(f"✓ {_fmt_bytes(transferred)}", style="green"))
-            self._set_cell(table, run_id, "pid", Text("—", style="dim"))
-        elif phase in ("failed", "skipped", "aborted"):
+        # Track which runs are animating
+        if phase == "syncing":
+            self._syncing_runs.add(run_id)
+        elif phase in _TERMINAL_PHASES:
+            self._syncing_runs.discard(run_id)
+            # Finalize progress cell and clear PID
+            if phase == "completed":
+                prog = self._last_progress.get(run_id)
+                transferred = prog[0] if prog else 0
+                self._set_cell(table, run_id, "progress",
+                               Text(f"✓ {_fmt_bytes(transferred)}", style="green"))
+            else:
+                self._set_cell(table, run_id, "progress", Text("—", style="dim"))
             self._set_cell(table, run_id, "pid", Text("—", style="dim"))
 
     def _set_cell(self, table: DataTable, run_id: int, column: str, value: object) -> None:
@@ -371,11 +396,18 @@ class DriftwatchTUI(App[None]):
             pass
 
     def _update_run_progress(self, run_id: int, transferred: int, total: int, speed: float | None) -> None:
+        # Store latest data; _tick_animation owns rendering for syncing runs.
         self._last_progress[run_id] = (transferred, total, speed)
-        if run_id not in self._known_runs:
+
+    def _tick_animation(self) -> None:
+        if not self._syncing_runs:
             return
+        self._anim_frame = (self._anim_frame + 1) % len(_SPINNER)
         table = self.query_one("#runs", DataTable)
-        self._set_cell(table, run_id, "progress", _progress_text(transferred, total, speed))
+        for run_id in list(self._syncing_runs):
+            prog = self._last_progress.get(run_id)
+            cell = _progress_text(*(prog or (0, 0, None)), self._anim_frame)
+            self._set_cell(table, run_id, "progress", cell)
 
     def _update_run_pid(self, run_id: int, pid: int) -> None:
         if run_id not in self._known_runs:
@@ -448,6 +480,7 @@ class DriftwatchTUI(App[None]):
                     pass
                 self._known_runs.pop(run_id, None)
                 self._last_progress.pop(run_id, None)
+                self._syncing_runs.discard(run_id)
                 if self._selected_run_id == run_id:
                     self._selected_run_id = None
 
@@ -533,6 +566,7 @@ class DriftwatchTUI(App[None]):
                 pass
             self._known_runs.pop(run_id, None)
             self._last_progress.pop(run_id, None)
+            self._syncing_runs.discard(run_id)
             self._selected_run_id = None
             self._set_status(f"[dim]Run {run_id} deleted[/dim]")
         except Exception as exc:
