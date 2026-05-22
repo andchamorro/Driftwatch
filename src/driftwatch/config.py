@@ -170,6 +170,40 @@ def _load_watch(name: str, data: dict, globals_: GlobalConfig) -> Watch:
     )
 
 
+PROJECT_CONFIG_NAME = ".driftwatch.toml"
+
+
+def load_project_config(source: Path) -> dict:
+    """Load the per-project .driftwatch.toml from *source* directory.
+
+    Returns the parsed TOML dict, or an empty dict if the file is absent or
+    unreadable.  Never raises — callers treat a missing project config as a
+    no-op.
+    """
+    path = source / PROJECT_CONFIG_NAME
+    if not path.exists():
+        return {}
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except Exception:
+        return {}
+
+
+def get_nested(data: dict, dotted_key: str) -> object:
+    """Walk *dotted_key* (e.g. 'sync.exclude') into *data*.
+
+    Returns the value at that key path, or ``None`` if any segment is missing
+    or the traversal hits a non-dict node before the final key.
+    """
+    node: object = data
+    for segment in dotted_key.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(segment)
+    return node
+
+
 def backup_config(config_path: Path, backup_dir: Path = BACKUP_DIR) -> Path:
     """Copy *config_path* into *backup_dir* with a timestamp suffix.
 

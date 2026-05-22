@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..config import Watch
+from ..config import Watch, get_nested, load_project_config
 from .tree import ChangeEntry, ChangePlan
 
 # rclone dry-run messages we care about. Patterns match rclone >= 1.60.
@@ -151,6 +151,12 @@ class RcloneClient:
             args += ["--backup-dir", backup_dir, "--suffix", "_" + _timestamp_suffix(backup_dir)]
         if watch.filters_file and Path(watch.filters_file).exists():
             args += ["--filter-from", str(watch.filters_file)]
+        # Per-project excludes from {source}/.driftwatch.toml [sync] exclude
+        project_cfg = load_project_config(watch.source)
+        project_excludes = get_nested(project_cfg, "sync.exclude")
+        if isinstance(project_excludes, list):
+            for pat in project_excludes:
+                args += ["--exclude", str(pat)]
         for pat in extra_excludes:
             args += ["--exclude", pat]
         if watch.bwlimit:

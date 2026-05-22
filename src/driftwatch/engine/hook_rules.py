@@ -66,7 +66,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..config import Watch
+from ..config import Watch, get_nested, load_project_config
 
 log = logging.getLogger(__name__)
 
@@ -263,35 +263,33 @@ def _load_project_targets(config_path: str, dotted_key: str) -> list[str]:
     the key doesn't exist, or the value isn't a list.
     """
     p = Path(os.path.expanduser(config_path))
-    if not p.exists():
-        log.debug("project config %s not found; skipping project targets", p)
-        return []
-    try:
-        with p.open("rb") as f:
-            data: dict = tomllib.load(f)
-    except Exception as exc:
-        log.warning("failed to read project config %s: %s", p, exc)
+    data = load_project_config(p.parent) if p.name == ".driftwatch.toml" else _read_toml(p)
+    if not data:
+        log.debug("project config %s not found or empty; skipping project targets", p)
         return []
 
-    node: object = data
-    for segment in dotted_key.split("."):
-        if not isinstance(node, dict):
-            log.warning(
-                "project config %s: key %r not found (stopped at %r)", p, dotted_key, segment
-            )
-            return []
-        node = node.get(segment)  # type: ignore[assignment]
-        if node is None:
-            log.debug("project config %s: key %r not present", p, dotted_key)
-            return []
-
-    if not isinstance(node, list):
+    value = get_nested(data, dotted_key)
+    if value is None:
+        log.debug("project config %s: key %r not present", p, dotted_key)
+        return []
+    if not isinstance(value, list):
         log.warning(
-            "project config %s: key %r is %s, expected list", p, dotted_key, type(node).__name__
+            "project config %s: key %r is %s, expected list", p, dotted_key, type(value).__name__
         )
         return []
+    return [str(t) for t in value if t]
 
-    return [str(t) for t in node if t]
+
+def _read_toml(path: Path) -> dict:
+    """Read an arbitrary TOML file; returns {} on any error."""
+    if not path.exists():
+        return {}
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except Exception as exc:
+        log.warning("failed to read %s: %s", path, exc)
+        return {}
 
 
 def _resolve_targets(patterns: list[str], watch: Watch) -> list[str]:

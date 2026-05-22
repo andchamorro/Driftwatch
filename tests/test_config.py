@@ -2,7 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from driftwatch.config import Config, ConfigError, parse_interval, parse_size
+from driftwatch.config import (
+    Config,
+    ConfigError,
+    get_nested,
+    load_project_config,
+    parse_interval,
+    parse_size,
+)
 
 
 def test_parse_size():
@@ -58,6 +65,37 @@ max_deletes = 10
     assert w.interval.total_seconds() == 4 * 3600
     assert w.rules.threshold_bytes == 500 * 1024 * 1024
     assert w.rules.max_deletes == 10
+
+
+def test_load_project_config_reads_file(tmp_path: Path):
+    (tmp_path / ".driftwatch.toml").write_text('[sync]\nexclude = [".pixi/"]\n')
+    cfg = load_project_config(tmp_path)
+    assert cfg == {"sync": {"exclude": [".pixi/"]}}
+
+
+def test_load_project_config_missing_returns_empty(tmp_path: Path):
+    assert load_project_config(tmp_path) == {}
+
+
+def test_load_project_config_invalid_toml_returns_empty(tmp_path: Path):
+    (tmp_path / ".driftwatch.toml").write_text("not { valid toml")
+    assert load_project_config(tmp_path) == {}
+
+
+def test_get_nested_simple():
+    assert get_nested({"a": {"b": [1, 2]}}, "a.b") == [1, 2]
+
+
+def test_get_nested_missing_key():
+    assert get_nested({"a": {}}, "a.b") is None
+
+
+def test_get_nested_stops_at_non_dict():
+    assert get_nested({"a": "string"}, "a.b") is None
+
+
+def test_get_nested_single_segment():
+    assert get_nested({"x": 42}, "x") == 42
 
 
 def test_config_rejects_bad_mode(tmp_path: Path):
