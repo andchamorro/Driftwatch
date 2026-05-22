@@ -222,7 +222,9 @@ class Executor:
     ) -> None:
         with session() as s:
             run = s.get(Run, run_id)
-            assert run is not None
+            if run is None:
+                log.warning("run %d not found when marking approved (deleted?)", run_id)
+                return
             run.approved = True
             run.approved_by = approved_by
             run.approval_reasons = reasons
@@ -234,7 +236,9 @@ class Executor:
     ) -> None:
         with session() as s:
             run = s.get(Run, run_id)
-            assert run is not None
+            if run is None:
+                log.warning("run %d not found when finalizing to %s (deleted?)", run_id, phase)
+                return
             run.phase = phase
             run.ended_at = datetime.now(UTC)
             if error:

@@ -106,8 +106,8 @@ function buildRunRow(r) {
   }
   actions.push(`<button data-tree="${esc(r.id)}">Tree</button>`);
   actions.push(pidBadgeHtml(r.rclone_pid));
-  const isTerminal = ["completed","failed","skipped","aborted"].includes(r.phase);
-  if (isTerminal) {
+  const isDeletable = ["completed","failed","skipped","aborted","awaiting_approval"].includes(r.phase);
+  if (isDeletable) {
     actions.push(`<button class="danger" data-delete="${esc(r.id)}" title="Delete run">×</button>`);
   }
 

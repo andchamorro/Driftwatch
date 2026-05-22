@@ -40,6 +40,17 @@ from textual.widgets import DataTable, Footer, Header, Label, RichLog, Static
 from .. import CONFIG_PATH
 from ..config import Config
 
+
+def _raise_for_status(r: httpx.Response) -> None:
+    """Raise RuntimeError with the API's detail message, not the raw HTTP line."""
+    if r.is_success:
+        return
+    try:
+        detail = r.json().get("detail") or r.text
+    except Exception:
+        detail = r.text or r.reason_phrase
+    raise RuntimeError(detail)
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -274,13 +285,13 @@ class DriftwatchTUI(App[None]):
     async def _get(self, path: str) -> Any:
         async with httpx.AsyncClient(timeout=8.0) as c:
             r = await c.get(self._base + path, headers=self._headers)
-            r.raise_for_status()
+            _raise_for_status(r)
             return r.json()
 
     async def _post(self, path: str) -> None:
         async with httpx.AsyncClient(timeout=8.0) as c:
             r = await c.post(self._base + path, headers=self._headers, json={})
-            r.raise_for_status()
+            _raise_for_status(r)
 
     async def _delete(self, path: str) -> None:
         async with httpx.AsyncClient(timeout=8.0) as c:
@@ -288,7 +299,7 @@ class DriftwatchTUI(App[None]):
                 self._base + path,
                 headers={**self._headers, "content-type": "application/json"},
             )
-            r.raise_for_status()
+            _raise_for_status(r)
 
     # ---------------------------------------------------------------------------
     # Workers

@@ -169,8 +169,17 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
             run = s.get(Run, run_id)
             if run is None:
                 raise HTTPException(404)
-            if run.phase not in _TERMINAL_PHASES:
-                raise HTTPException(409, "cannot delete an active run; wait for it to complete, fail, or be skipped")
+            if run.phase in (Phase.SCOUTING, Phase.SYNCING):
+                raise HTTPException(
+                    409,
+                    f"cannot delete a run that is actively {run.phase.value}; "
+                    "wait for it to finish or stop the daemon first",
+                )
+            if run.phase == Phase.AWAITING_APPROVAL:
+                # Best-effort: unblock the executor's waiting thread before deleting
+                # the record.  If the queue is gone (e.g. daemon restart) this is a
+                # no-op; _finalize handles a missing record gracefully.
+                executor.submit_approval(run_id, "skip")
             samples = s.exec(
                 select(ProgressSample).where(ProgressSample.run_id == run_id)
             ).all()
