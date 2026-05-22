@@ -37,7 +37,7 @@ and anything else you want to script. It runs on macOS and Linux.
   stream, interactive diff tree.
 - **HTTP API** (FastAPI) + **SSE** event stream.
 - **CLI** (`drift`) — thin client over the API.
-- **TUI** (`drift tui`) — interactive Textual dashboard: watches, live runs with live progress bar, approve/skip/delete, rclone PID column.
+- **TUI** (`drift tui`) — interactive Textual dashboard: watches, live runs with live progress bar, approve/skip/delete, rclone PID column. API error responses surface the human-readable `detail` message in the status bar.
 - **Hooks** per watch: `pre_scout`, `pre_sync`, `post_sync`, `on_error`.
 - **Config hot-reload** on file save (or via `drift reset`).
 - **Background daemon mode** (`drift daemon`) with PID management and safe
@@ -52,9 +52,11 @@ and anything else you want to script. It runs on macOS and Linux.
   streamed via SSE and rendered in-place in the TUI and web dashboard.
 - **rclone PID tracking** — the PID of the active rclone process is stored in
   the run record and exposed via the API, TUI column, and web badge.
-- **Run deletion** — completed/failed/skipped runs can be deleted via
-  `DELETE /api/runs/{id}`, the `d` key in the TUI, or the `×` button in the
-  web dashboard.
+- **Run deletion** — completed, failed, skipped, and `awaiting_approval` runs
+  can be deleted via `DELETE /api/runs/{id}`, the `d` key in the TUI, or the
+  `×` button in the web dashboard. Deleting an `awaiting_approval` run
+  automatically skips the executor thread so it exits cleanly. Only actively
+  scouting or syncing runs are blocked from deletion.
 
 ## Install
 
@@ -322,8 +324,15 @@ plan already reflects what will actually be uploaded.
 | GET      | `/api/runs/{id}/tree`             | change tree                                  |
 | POST     | `/api/runs/{id}/approve`          | approve an awaiting run                      |
 | POST     | `/api/runs/{id}/skip`             | skip an awaiting run                         |
-| DELETE   | `/api/runs/{id}`                  | delete a completed/failed/skipped run        |
+| DELETE   | `/api/runs/{id}`                  | delete a completed/failed/skipped/awaiting_approval run |
 | GET      | `/api/events`                     | SSE stream                                   |
+
+**409 semantics**
+
+| Endpoint | 409 condition |
+|---|---|
+| `POST /api/runs/{id}/approve` | Run is not currently awaiting approval in this daemon session (e.g. already approved, timed out, or daemon was restarted and the in-memory queue was lost). Re-trigger the run if needed. |
+| `DELETE /api/runs/{id}` | Run is actively `scouting` or `syncing` — rclone is running. Wait for it to finish, or stop the daemon first. `awaiting_approval` runs *can* be deleted (the executor thread is unblocked automatically). |
 
 ### SSE event kinds
 
