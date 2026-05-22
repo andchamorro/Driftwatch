@@ -76,3 +76,24 @@ td.num { font-family: var(--mono); text-align: right; }
 .tree .op.modify { background: rgba(127,198,255,0.15); color: var(--accent); }
 .tree .op.delete { background: rgba(232,87,87,0.15); color: var(--bad); }
 .tree .op.rename { background: rgba(232,179,87,0.15); color: var(--warn); }
+
+/* Progress column */
+.td-progress { font-family: var(--mono); font-size: 0.85rem; white-space: nowrap; }
+.td-progress progress {
+  width: 72px; height: 6px; vertical-align: middle;
+  accent-color: var(--accent);
+  border: none; border-radius: 3px;
+}
+.prog-pct  { color: var(--accent); margin-left: 0.3em; }
+.prog-done { color: var(--good); }
+.prog-planned { color: var(--muted); }
+.muted { color: var(--muted); }
+
+/* PID badge and actions */
+.pid-badge {
+  font-family: var(--mono); font-size: 0.72rem; color: var(--muted);
+  background: transparent; padding: 0 0.3em;
+}
+.td-actions { white-space: nowrap; }
+button.danger { color: var(--bad); font-size: 1rem; padding: 0.1rem 0.5rem; }
+button.danger:hover { border-color: var(--bad); }

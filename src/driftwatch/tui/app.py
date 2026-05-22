@@ -89,6 +89,20 @@ def _phase_text(phase: str) -> Text:
     return Text(f"{icon} {phase}", style=style)
 
 
+def _progress_text(
+    transferred: int,
+    total: int,
+    speed: float | None = None,
+) -> Text:
+    if total > 0:
+        pct = min(100.0, transferred / total * 100)
+        filled = round(pct / 100 * 8)
+        bar = "█" * filled + "░" * (8 - filled)
+        speed_str = f"  {_fmt_bytes(speed)}/s" if speed and speed > 0 else ""
+        return Text(f"{bar} {pct:.0f}%{speed_str}", style="cyan")
+    return Text("—", style="dim")
+
+
 def _interval_label(seconds: float | None) -> str:
     if seconds is None:
         return "manual"
@@ -162,6 +176,7 @@ class DriftwatchTUI(App[None]):
         Binding("r", "trigger_run", "Run", show=True),
         Binding("a", "approve", "Approve", show=True),
         Binding("s", "skip_run", "Skip", show=True),
+        Binding("d", "delete_run", "Delete", show=True),
         Binding("R", "refresh", "Refresh", show=True),
         Binding("q", "quit", "Quit", show=True),
     ]
@@ -172,8 +187,8 @@ class DriftwatchTUI(App[None]):
 
     _selected_watch: reactive[str | None] = reactive(None)
     _selected_run_id: reactive[int | None] = reactive(None)
-    # run_id -> row key string (same value, kept for quick existence checks)
-    _known_runs: dict[int, str]
+    _known_runs: dict[int, str]                              # run_id -> row key
+    _last_progress: dict[int, tuple[int, int, float | None]] # run_id -> (transferred, total, speed)
 
     # ---------------------------------------------------------------------------
     # Init
@@ -182,6 +197,7 @@ class DriftwatchTUI(App[None]):
     def __init__(self, host: str | None = None, port: int | None = None) -> None:
         super().__init__()
         self._known_runs = {}
+        self._last_progress = {}
         try:
             cfg = Config.load(CONFIG_PATH)
             self._base = f"http://{cfg.globals.api_host}:{cfg.globals.api_port}"
@@ -225,10 +241,11 @@ class DriftwatchTUI(App[None]):
         w.add_column("Last run", key="phase")
 
         r = self.query_one("#runs", DataTable)
-        r.add_column("ID",      key="id",      width=6)
-        r.add_column("Watch",   key="watch")
-        r.add_column("Phase",   key="phase")
-        r.add_column("Planned", key="planned")
+        r.add_column("ID",       key="id",       width=6)
+        r.add_column("Watch",    key="watch")
+        r.add_column("Phase",    key="phase")
+        r.add_column("Progress", key="progress", width=24)
+        r.add_column("PID",      key="pid",      width=7)
 
         self._do_refresh()
         self._stream_events()
@@ -246,6 +263,14 @@ class DriftwatchTUI(App[None]):
     async def _post(self, path: str) -> None:
         async with httpx.AsyncClient(timeout=8.0) as c:
             r = await c.post(self._base + path, headers=self._headers, json={})
+            r.raise_for_status()
+
+    async def _delete(self, path: str) -> None:
+        async with httpx.AsyncClient(timeout=8.0) as c:
+            r = await c.delete(
+                self._base + path,
+                headers={**self._headers, "content-type": "application/json"},
+            )
             r.raise_for_status()
 
     # ---------------------------------------------------------------------------
@@ -296,11 +321,27 @@ class DriftwatchTUI(App[None]):
         key = str(run_id)
         if key in {str(k) for k in self._known_runs}:
             return
+
+        phase = run["phase"]
+        transferred = run.get("transferred_bytes") or 0
+        planned = run.get("planned_bytes") or 0
+        pid = run.get("rclone_pid")
+
+        if phase == "completed" and transferred:
+            progress_cell: Text = Text(f"✓ {_fmt_bytes(transferred)}", style="green")
+        elif phase in ("failed", "skipped", "aborted"):
+            progress_cell = Text("—", style="dim")
+        elif planned:
+            progress_cell = Text(_fmt_bytes(planned), style="dim")
+        else:
+            progress_cell = Text("—", style="dim")
+
         table.add_row(
             str(run_id),
             run["watch"],
-            _phase_text(run["phase"]),
-            _fmt_bytes(run.get("planned_bytes")),
+            _phase_text(phase),
+            progress_cell,
+            str(pid) if pid else "—",
             key=key,
         )
         self._known_runs[run_id] = key
@@ -313,6 +354,34 @@ class DriftwatchTUI(App[None]):
             table.update_cell(str(run_id), "phase", _phase_text(phase), update_width=False)
         except Exception:
             pass
+        # On terminal phases, finalize the progress cell and clear PID
+        if phase == "completed":
+            prog = self._last_progress.get(run_id)
+            if prog:
+                transferred, _, _ = prog
+                self._set_cell(table, run_id, "progress", Text(f"✓ {_fmt_bytes(transferred)}", style="green"))
+            self._set_cell(table, run_id, "pid", Text("—", style="dim"))
+        elif phase in ("failed", "skipped", "aborted"):
+            self._set_cell(table, run_id, "pid", Text("—", style="dim"))
+
+    def _set_cell(self, table: DataTable, run_id: int, column: str, value: object) -> None:
+        try:
+            table.update_cell(str(run_id), column, value, update_width=False)
+        except Exception:
+            pass
+
+    def _update_run_progress(self, run_id: int, transferred: int, total: int, speed: float | None) -> None:
+        self._last_progress[run_id] = (transferred, total, speed)
+        if run_id not in self._known_runs:
+            return
+        table = self.query_one("#runs", DataTable)
+        self._set_cell(table, run_id, "progress", _progress_text(transferred, total, speed))
+
+    def _update_run_pid(self, run_id: int, pid: int) -> None:
+        if run_id not in self._known_runs:
+            return
+        table = self.query_one("#runs", DataTable)
+        self._set_cell(table, run_id, "pid", str(pid))
 
     # ---------------------------------------------------------------------------
     # SSE event stream
@@ -350,9 +419,37 @@ class DriftwatchTUI(App[None]):
 
         run_id: int | None = payload.get("run_id")
 
-        # Live phase update in runs table
+        # Live phase update
         if run_id is not None and kind in _EVENT_PHASE:
             self._update_run_phase(run_id, _EVENT_PHASE[kind])
+
+        # In-place progress bar update (avoids full table reload)
+        if kind == "run.progress" and run_id is not None:
+            self._update_run_progress(
+                run_id,
+                payload.get("transferred_bytes", 0),
+                payload.get("total_bytes", 0),
+                payload.get("speed_bps"),
+            )
+
+        # rclone PID received
+        if kind == "run.rclone_pid" and run_id is not None:
+            pid = payload.get("pid")
+            if pid is not None:
+                self._update_run_pid(run_id, pid)
+
+        # Run deleted from another client — remove row
+        if kind == "run.deleted" and run_id is not None:
+            if run_id in self._known_runs:
+                table = self.query_one("#runs", DataTable)
+                try:
+                    table.remove_row(str(run_id))
+                except Exception:
+                    pass
+                self._known_runs.pop(run_id, None)
+                self._last_progress.pop(run_id, None)
+                if self._selected_run_id == run_id:
+                    self._selected_run_id = None
 
         # A new run appeared — prepend it
         if kind == "run.started" and run_id is not None:
@@ -421,6 +518,25 @@ class DriftwatchTUI(App[None]):
             self._update_run_phase(run_id, "skipped")
         except Exception as exc:
             self._set_status(f"[red]Error: {exc}[/red]")
+
+    async def action_delete_run(self) -> None:
+        run_id = self._selected_run_id
+        if run_id is None:
+            self._set_status("[yellow]Select a run first (Tab to focus Runs panel)[/yellow]")
+            return
+        try:
+            await self._delete(f"/api/runs/{run_id}")
+            table = self.query_one("#runs", DataTable)
+            try:
+                table.remove_row(str(run_id))
+            except Exception:
+                pass
+            self._known_runs.pop(run_id, None)
+            self._last_progress.pop(run_id, None)
+            self._selected_run_id = None
+            self._set_status(f"[dim]Run {run_id} deleted[/dim]")
+        except Exception as exc:
+            self._set_status(f"[red]Cannot delete: {exc}[/red]")
 
     async def action_refresh(self) -> None:
         self._set_status("Refreshing…")

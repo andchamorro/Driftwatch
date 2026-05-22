@@ -27,7 +27,21 @@ def engine(db_path: Path | None = None):
             conn.exec_driver_sql("PRAGMA journal_mode=WAL")
             conn.exec_driver_sql("PRAGMA synchronous=NORMAL")
         SQLModel.metadata.create_all(_engine)
+        # Additive column migrations for existing databases.
+        _migrate(_engine)
     return _engine
+
+
+def _migrate(eng) -> None:
+    migrations = [
+        "ALTER TABLE run ADD COLUMN rclone_pid INTEGER",
+    ]
+    with eng.begin() as conn:
+        for sql in migrations:
+            try:
+                conn.exec_driver_sql(sql)
+            except Exception:
+                pass  # column already exists
 
 
 def reset_engine_for_tests(db_path: Path):

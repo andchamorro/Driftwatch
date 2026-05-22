@@ -202,7 +202,16 @@ class Executor:
                 speed_bps=p.speed_bps,
             )
 
-        self.rclone.sync(watch, backup_dir=backup_dir, on_progress=on_progress)
+        def on_pid(pid: int) -> None:
+            with session() as s:
+                run = s.get(Run, run_id)
+                if run is not None:
+                    run.rclone_pid = pid
+                    s.add(run)
+                    s.commit()
+            BUS.publish("run.rclone_pid", run_id=run_id, watch=watch.name, pid=pid)
+
+        self.rclone.sync(watch, backup_dir=backup_dir, on_progress=on_progress, on_pid=on_pid)
 
     # ------------------------------------------------------------------
     # Helpers

@@ -99,6 +99,7 @@ class RcloneClient:
         extra_excludes: Iterable[str] = (),
         on_progress: Callable[[Progress], None] | None = None,
         on_log: Callable[[dict], None] | None = None,
+        on_pid: Callable[[int], None] | None = None,
     ) -> None:
         args = self._sync_args(
             watch,
@@ -107,7 +108,7 @@ class RcloneClient:
             extra_excludes=extra_excludes,
         )
         last_error: str | None = None
-        for log in self._stream_json(args, include_stderr=True):
+        for log in self._stream_json(args, include_stderr=True, on_pid=on_pid):
             if on_log is not None:
                 on_log(log)
             level = log.get("level")
@@ -164,7 +165,10 @@ class RcloneClient:
         return args
 
     def _stream_json(
-        self, args: list[str], include_stderr: bool = True
+        self,
+        args: list[str],
+        include_stderr: bool = True,
+        on_pid: Callable[[int], None] | None = None,
     ) -> Iterator[dict]:
         try:
             proc = subprocess.Popen(
@@ -177,6 +181,9 @@ class RcloneClient:
             )
         except FileNotFoundError as exc:
             raise RcloneNotFound(f"rclone binary not found: {args[0]}") from exc
+
+        if on_pid is not None:
+            on_pid(proc.pid)
 
         assert proc.stdout is not None
         last_error: str | None = None

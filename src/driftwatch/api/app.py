@@ -35,7 +35,9 @@ from ..engine.executor import Executor
 from ..engine.scheduler import Scheduler
 from ..engine.tree import ChangePlan
 from ..state.db import session
-from ..state.models import ProgressSample, Run
+from ..state.models import Phase, ProgressSample, Run
+
+_TERMINAL_PHASES = {Phase.COMPLETED, Phase.FAILED, Phase.SKIPPED, Phase.ABORTED}
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -161,6 +163,24 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
     class ApprovalRequest(BaseModel):
         by: str | None = None
 
+    @app.delete("/api/runs/{run_id}", dependencies=[Depends(_require_auth)])
+    def delete_run(run_id: int) -> dict:
+        with session() as s:
+            run = s.get(Run, run_id)
+            if run is None:
+                raise HTTPException(404)
+            if run.phase not in _TERMINAL_PHASES:
+                raise HTTPException(409, "cannot delete an active run; wait for it to complete, fail, or be skipped")
+            samples = s.exec(
+                select(ProgressSample).where(ProgressSample.run_id == run_id)
+            ).all()
+            for sample in samples:
+                s.delete(sample)
+            s.delete(run)
+            s.commit()
+        BUS.publish("run.deleted", run_id=run_id)
+        return {"deleted": True, "run_id": run_id}
+
     @app.post("/api/runs/{run_id}/approve", dependencies=[Depends(_require_auth)])
     def approve(run_id: int, body: ApprovalRequest | None = None) -> dict:
         ok = executor.submit_approval(run_id, "approve")
@@ -236,6 +256,7 @@ def _run_dict(run: Run) -> dict:
         "approved_by": run.approved_by,
         "approval_reasons": run.approval_reasons,
         "error": run.error,
+        "rclone_pid": run.rclone_pid,
     }
 
 

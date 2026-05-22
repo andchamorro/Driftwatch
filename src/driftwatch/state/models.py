@@ -44,6 +44,7 @@ class Run(SQLModel, table=True):
     approved_by: str | None = None       # "auto" | "user:<name>" | "api"
 
     error: str | None = None
+    rclone_pid: int | None = None   # PID of the rclone process during sync
 
 
 class ProgressSample(SQLModel, table=True):
