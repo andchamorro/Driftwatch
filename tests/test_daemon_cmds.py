@@ -32,7 +32,7 @@ def _make_valid_config(tmp_path: Path) -> Path:
         "[watches.docs]\n"
         f'source = "{tmp_path / "src"}"\n'
         'destination = "remote:dst"\n'
-        'mode = "mirror"\n'
+        'mode = "sync"\n'
     )
     return p
 

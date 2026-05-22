@@ -129,11 +129,14 @@ class RcloneClient:
         dry_run: bool,
         extra_excludes: Iterable[str] = (),
     ) -> list[str]:
+        # copy mode uses rclone copy (never deletes); all other modes use rclone sync.
+        rclone_cmd = "copy" if watch.mode == "copy" else "sync"
+        destination = watch.destination + ("/latest" if watch.mode == "archive" else "")
         args = [
             self.binary,
-            "sync",
+            rclone_cmd,
             str(watch.source),
-            watch.destination + ("/latest" if watch.mode == "archive" else ""),
+            destination,
             "--use-json-log",
             "--log-level", "INFO",
             "--stats", "2s",

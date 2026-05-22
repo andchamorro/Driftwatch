@@ -26,7 +26,9 @@ _INTERVAL_RE = re.compile(
     re.I,
 )
 
-VALID_MODES = {"mirror", "archive", "versioned"}
+# "mirror" was the original name for "sync". Keep it as an alias to avoid
+# breaking existing configs.
+VALID_MODES = {"sync", "mirror", "copy", "archive", "versioned"}
 
 
 class ConfigError(ValueError):
@@ -75,7 +77,7 @@ class Watch:
     name: str
     source: Path
     destination: str  # rclone remote spec, e.g. "backup:home"
-    mode: str = "archive"  # mirror | archive | versioned
+    mode: str = "archive"  # sync | copy | archive | versioned
     interval: timedelta | None = None
     filters_file: Path | None = None
     bwlimit: str | None = None
@@ -83,6 +85,8 @@ class Watch:
     hooks: dict[str, str] = field(default_factory=dict)  # event -> shell command
 
     def __post_init__(self):
+        if self.mode == "mirror":
+            self.mode = "sync"
         if self.mode not in VALID_MODES:
             raise ConfigError(
                 f"watch {self.name!r}: mode must be one of {sorted(VALID_MODES)}"
@@ -210,7 +214,7 @@ CONFIG_TEMPLATE = """\
 # [watches.documents]
 # source = "~/Documents"
 # destination = "backup:documents"
-# mode = "archive"            # mirror | archive | versioned
+# mode = "archive"            # sync | copy | archive | versioned
 # interval = "6h"
 # filters_file = "~/.config/driftwatch/documents.filters"
 #

@@ -100,24 +100,56 @@ Config backups live in `~/.config/driftwatch/backups/` and are named
 
 ## Configuration
 
+`drift init` writes a starter file to `~/.config/driftwatch/driftwatch.toml`.
+Every key below is optional unless marked **required**.
+
 ```toml
+# ── Global daemon settings ────────────────────────────────────────────────────
 [global]
-api_port = 7733
-bwlimit  = "10M"
+rclone       = "rclone"       # path/name of the rclone binary
+api_host     = "127.0.0.1"   # bind address for the HTTP API / dashboard
+api_port     = 7733           # bind port
+api_token    = ""             # if set, all API routes require  Authorization: Bearer <token>
+bwlimit      = "10M"          # global rclone bandwidth limit (e.g. "1M", "500K", off = omit)
+keep_all_days = 7             # retention: keep every snapshot for this many days
+keep_daily   = 31             # retention: keep one snapshot per day beyond keep_all_days
 
+
+# ── Watch definition ──────────────────────────────────────────────────────────
+# One [watches.<name>] section per sync pair. Name must be unique.
 [watches.documents]
-source      = "~/Documents"
-destination = "backup:documents"         # rclone remote
-mode        = "archive"                  # sync | copy | archive | versioned
-interval    = "6h"
+source       = "~/Documents"            # REQUIRED  local path (~ expanded)
+destination  = "backup:documents"       # REQUIRED  rclone remote path
+mode         = "archive"                # sync | copy | archive | versioned  (default: archive)
+interval     = "6h"                     # schedule: "30m", "2h", "1d 6h", …  (omit = manual only)
+filters_file = "~/.config/driftwatch/documents.filters"  # rclone --filter-from file (auto-detected if omitted)
+bwlimit      = "500K"                   # per-watch override of [global].bwlimit
 
+
+# ── Auto-approval rules ───────────────────────────────────────────────────────
+# A run is auto-approved unless ANY rule below triggers.
+# If triggered the run enters awaiting_approval until you approve/skip it.
 [watches.documents.rules]
-threshold   = "500M"                     # require approval above this size
-max_deletes = 50
-require_approval_globs = ["Secrets/**"]
+threshold              = "500M"         # require approval if planned transfer exceeds this size
+max_deletes            = 50             # require approval if more than N files would be deleted
+require_approval_globs = ["Secrets/**", "*.key"]  # require approval if any path matches
 
+
+# ── Hooks ─────────────────────────────────────────────────────────────────────
+# Shell commands run at lifecycle events. Executed with Popen (no shell expansion).
+# Available events: pre_scout  pre_sync  post_sync  on_error
 [watches.documents.hooks]
+pre_scout = "echo starting scout"
+pre_sync  = "caffeinate -i &"          # example: prevent macOS sleep during sync
 post_sync = "terminal-notifier -message 'Documents backed up'"
+on_error  = "osascript -e 'display notification \"Sync failed\" with title \"Driftwatch\"'"
+
+
+# ── Second watch (minimal example) ───────────────────────────────────────────
+[watches.photos]
+source      = "~/Pictures"
+destination = "backup:photos"
+mode        = "copy"                    # additive only — never delete from remote
 ```
 
 ### Sync modes
@@ -132,8 +164,10 @@ post_sync = "terminal-notifier -message 'Documents backed up'"
 Use `copy` when you want a pure accumulation remote — good for append-only logs,
 photo imports, or any destination you never want files removed from.
 
-Filter rules go in `~/.config/driftwatch/<watch>.filters` and are passed to
-rclone via `--filter-from`.
+**Filter files** — if `filters_file` is not set, Driftwatch automatically uses
+`~/.config/driftwatch/<watch-name>.filters` if that file exists.
+The file is passed to rclone as `--filter-from` and follows standard
+[rclone filter syntax](https://rclone.org/filtering/).
 
 ## HTTP API
 

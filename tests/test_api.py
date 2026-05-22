@@ -26,7 +26,7 @@ def _make_watch(name: str = "docs") -> Watch:
         name=name,
         source=Path("/tmp/src"),
         destination="remote:dst",
-        mode="mirror",
+        mode="sync",
         rules=Rules(),
     )
 
