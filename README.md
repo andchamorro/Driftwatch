@@ -31,8 +31,8 @@ and anything else you want to script. It runs on macOS and Linux.
 
 - **Scout-before-sync** for every run; structured change plan stored per run.
 - **Rule-gated approval**: threshold (bytes), max-deletes, glob patterns.
-- **Three sync modes**: `mirror`, `archive` (reverse-incremental via
-  `--backup-dir`), `versioned` (dated suffixes).
+- **Four sync modes**: `sync`, `copy` (additive, never deletes), `archive`
+  (reverse-incremental via `--backup-dir`), `versioned` (dated suffixes).
 - **Dashboard** at `http://localhost:7733` — watches, recent runs, live event
   stream, interactive diff tree.
 - **HTTP API** (FastAPI) + **SSE** event stream.
@@ -45,6 +45,9 @@ and anything else you want to script. It runs on macOS and Linux.
 - **Versioned config backups** — `drift reset` saves a timestamped snapshot
   before installing a new config; `drift reset --rollback` restores the last
   good backup.
+- **Per-project config** — drop a `.driftwatch.toml` in any watch source dir
+  to declare project-specific compression targets (`[compress]`) and rclone
+  sync exclusions (`[sync] exclude`), without touching shared config files.
 
 ## Install
 
@@ -184,7 +187,7 @@ additive.
 [pre_sync]
 parallel = false          # run commands sequentially (default)
 
-  # Compress project dirs into tarballs before syncing
+  # Inline target list — compress specific dirs before syncing
   [pre_sync.commands.compress-projects]
   watches  = ["documents"]          # omit to apply to all watches
   targets  = [
@@ -195,12 +198,16 @@ parallel = false          # run commands sequentially (default)
   wait     = true                   # block until tar finishes (default)
   timeout  = 120                    # seconds; omit for no timeout
 
-  # Compress raw photos before syncing the photos watch
-  [pre_sync.commands.compress-raw]
-  watches  = ["photos"]
-  targets  = ["~/Pictures/RAW"]
-  run      = "tar -czf /tmp/{target_name}.tar.gz {target}"
-  wait     = true
+  # Per-project target list — reads targets from the project's own .driftwatch.toml
+  # instead of hardcoding them here. Adding a dir to compress means editing only
+  # the project file.
+  [pre_sync.commands.compress-myproject]
+  watches        = ["myproject"]
+  project_config = "{source}/.driftwatch.toml"  # path template; supports all variables
+  targets_key    = "compress.targets"            # dotted TOML key; default "compress.targets"
+  run            = "tar -czf {target}.tar.gz -C {source} {target_name}"
+  wait           = true
+  timeout        = 300
 
 # ── Commands run after sync completes ────────────────────────────────────────
 [post_sync]
@@ -221,7 +228,7 @@ parallel = true           # notify and index at the same time
   run = "osascript -e 'display notification \"Sync failed: {watch}\" with title \"Driftwatch\"'"
 ```
 
-**Template variables** available in `run`:
+**Template variables** available in `run` and `project_config`:
 
 | Variable | Value |
 |---|---|
@@ -235,6 +242,11 @@ parallel = true           # notify and index at the same time
 
 Unknown variables are left as-is (`{my_var}` → `{my_var}`).
 
+**`project_config` + `targets_key`** — instead of listing targets in `hooks.toml`,
+point at a `.driftwatch.toml` inside the watch source directory. The engine reads
+the value at `targets_key` (a dotted TOML path) and merges it with any inline
+`targets`. This keeps project-specific lists in the project's own repository.
+
 **Execution order per event:**
 
 1. Inline hook from `[watches.<name>.hooks]` in `driftwatch.toml` (fire-and-forget, unchanged).
@@ -242,6 +254,51 @@ Unknown variables are left as-is (`{my_var}` → `{my_var}`).
 
 Hook rules are reloaded automatically whenever the daemon reloads its config
 (file save, `drift reset`, or `SIGHUP`).
+
+### Per-project config (`.driftwatch.toml`)
+
+Drop a `.driftwatch.toml` file in a watch's source directory to declare
+project-specific settings.  Only keys that your hook rules or watch config
+reference are ever consumed; everything else is ignored and available for future
+sections.
+
+```toml
+# ~/MyProject/.driftwatch.toml
+
+# ── Compression targets ───────────────────────────────────────────────────────
+# Directories (relative to the project root) that are compressed into tarballs
+# before each sync by the hook command in hooks.toml.
+# Paths are anchored to the project root — no recursive glob matching.
+[compress]
+targets = [
+    "results",       # model outputs, figures
+    "data",          # raw datasets
+]
+
+# ── Sync exclusions ───────────────────────────────────────────────────────────
+# rclone --exclude patterns applied automatically to every scout and sync run
+# for the watch whose source dir contains this file.
+# These are additive to the watch's filters_file.
+[sync]
+exclude = [
+    ".pixi/",        # matches any .pixi/ dir anywhere in the tree (recursive)
+    ".snakemake/",   # matches any .snakemake/ dir anywhere in the tree
+    "/.venv/",       # leading / anchors to the project root only
+    "*.pyc",         # matches any .pyc file at any depth
+]
+```
+
+**Exclusion pattern syntax** (rclone filter rules, similar to `.gitignore`):
+
+| Pattern | Matches |
+|---|---|
+| `.pixi/` | Any directory named `.pixi` **anywhere** in the tree |
+| `/.pixi/` | Only the **root-level** `.pixi/` directory |
+| `*.pyc` | Any file ending in `.pyc` at any depth |
+| `build/**` | Everything inside any `build/` directory |
+
+`[sync] exclude` entries are read at scout time as well, so the dry-run change
+plan already reflects what will actually be uploaded.
 
 ## HTTP API
 
@@ -272,18 +329,21 @@ Every hook command is invoked with the following env vars:
 src/driftwatch/
   cli.py               # Typer CLI
   daemon.py            # lifecycle + uvicorn
-  config.py            # TOML loader, watch model
+  config.py            # TOML loader, watch model, load_project_config
   api/app.py           # FastAPI routes + SSE
   engine/
     rclone.py          # subprocess + JSON-log parser
     tree.py            # change plan + hierarchical tree
     rules.py           # auto-approval rule evaluation
     executor.py        # scout → rule → sync state machine
+    hook_rules.py      # declarative hooks.toml engine
     scheduler.py       # APScheduler wiring
     events.py          # in-process pubsub
   state/
     models.py          # SQLModel tables (Run, ProgressSample)
     db.py
+  tui/
+    app.py             # Textual terminal dashboard
   web/                 # dashboard (vanilla HTML + JS)
 ```
 
