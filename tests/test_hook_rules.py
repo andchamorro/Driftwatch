@@ -378,3 +378,77 @@ class TestRunEvent:
              patch("driftwatch.engine.hook_rules.log") as mock_log:
             run_event(hooks, watch, "pre_sync", 1)
         mock_log.error.assert_called()
+
+
+# ---------------------------------------------------------------------------
+# shell = true
+# ---------------------------------------------------------------------------
+
+class TestShellMode:
+    def test_shell_true_passes_string_not_list(self, tmp_path: Path):
+        """With shell=True, subprocess.run receives a plain string, not a split list."""
+        watch = _watch(tmp_path=tmp_path)
+        hooks = {
+            "pre_sync": HookEvent(commands=[
+                HookCommand(name="chain", run="echo a && echo b", shell=True),
+            ])
+        }
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0)
+            run_event(hooks, watch, "pre_sync", 1)
+        call_args = mock_run.call_args
+        # First positional arg should be the raw string, not a list
+        assert call_args[0][0] == "echo a && echo b"
+        assert call_args[1]["shell"] is True
+
+    def test_shell_false_passes_list(self, tmp_path: Path):
+        """With shell=False (default), subprocess.run receives a split list."""
+        watch = _watch(tmp_path=tmp_path)
+        hooks = {
+            "pre_sync": HookEvent(commands=[
+                HookCommand(name="simple", run="echo hello", shell=False),
+            ])
+        }
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0)
+            run_event(hooks, watch, "pre_sync", 1)
+        call_args = mock_run.call_args
+        assert call_args[0][0] == ["echo", "hello"]
+        assert call_args[1]["shell"] is False
+
+    def test_shell_parsed_from_toml(self, tmp_path: Path):
+        """shell = true in hooks.toml is parsed into HookCommand.shell."""
+        p = _write_hooks(tmp_path, """
+[pre_sync]
+[pre_sync.commands.chain]
+run   = "echo a && echo b"
+shell = true
+""")
+        hooks = load(p)
+        cmd = hooks["pre_sync"].commands[0]
+        assert cmd.shell is True
+
+    def test_shell_default_false_from_toml(self, tmp_path: Path):
+        """shell defaults to False when not specified in hooks.toml."""
+        p = _write_hooks(tmp_path, """
+[pre_sync]
+[pre_sync.commands.simple]
+run = "echo hello"
+""")
+        hooks = load(p)
+        cmd = hooks["pre_sync"].commands[0]
+        assert cmd.shell is False
+
+    def test_shell_popen_passes_string(self, tmp_path: Path):
+        """fire-and-forget (wait=false) with shell=True passes string to Popen."""
+        watch = _watch(tmp_path=tmp_path)
+        hooks = {
+            "pre_sync": HookEvent(commands=[
+                HookCommand(name="notify", run="echo done && beep", shell=True, wait=False),
+            ])
+        }
+        with patch("subprocess.Popen") as mock_popen:
+            run_event(hooks, watch, "pre_sync", 1)
+        call_args = mock_popen.call_args
+        assert call_args[0][0] == "echo done && beep"
+        assert call_args[1]["shell"] is True

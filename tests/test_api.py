@@ -145,6 +145,61 @@ class TestRuns:
         assert "children" in r.json()
 
 
+class TestDeleteRun:
+    def _insert_run(self, phase: Phase, rclone_pid: int | None = None) -> int:
+        with session() as s:
+            run = Run(watch="docs", phase=phase, rclone_pid=rclone_pid)
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+            assert run.id is not None
+            return run.id
+
+    _JSON = {"content-type": "application/json"}
+
+    def test_delete_completed_run(self, client):
+        c, *_ = client
+        run_id = self._insert_run(Phase.COMPLETED)
+        r = c.delete(f"/api/runs/{run_id}", headers=self._JSON)
+        assert r.status_code == 200
+        assert r.json()["deleted"] is True
+
+    def test_delete_missing_run_returns_404(self, client):
+        c, *_ = client
+        r = c.delete("/api/runs/9999", headers=self._JSON)
+        assert r.status_code == 404
+
+    def test_delete_syncing_with_live_pid_returns_409(self, client):
+        import os
+        c, *_ = client
+        # Use our own PID — it's definitely alive
+        run_id = self._insert_run(Phase.SYNCING, rclone_pid=os.getpid())
+        r = c.delete(f"/api/runs/{run_id}", headers=self._JSON)
+        assert r.status_code == 409
+
+    def test_delete_syncing_with_dead_pid_succeeds(self, client):
+        c, *_ = client
+        from unittest.mock import patch
+        run_id = self._insert_run(Phase.SYNCING, rclone_pid=99999)
+        with patch("driftwatch.api.app._pid_alive", return_value=False):
+            r = c.delete(f"/api/runs/{run_id}", headers=self._JSON)
+        assert r.status_code == 200
+        assert r.json()["deleted"] is True
+
+    def test_delete_syncing_with_no_pid_succeeds(self, client):
+        """Orphaned syncing run with no rclone_pid (e.g. daemon killed during scout→sync)."""
+        c, *_ = client
+        run_id = self._insert_run(Phase.SYNCING, rclone_pid=None)
+        r = c.delete(f"/api/runs/{run_id}", headers=self._JSON)
+        assert r.status_code == 200
+
+    def test_delete_awaiting_approval_succeeds(self, client):
+        c, *_ = client
+        run_id = self._insert_run(Phase.AWAITING_APPROVAL)
+        r = c.delete(f"/api/runs/{run_id}", headers=self._JSON)
+        assert r.status_code == 200
+
+
 class TestApproval:
     def _awaiting_run(self) -> int:
         with session() as s:

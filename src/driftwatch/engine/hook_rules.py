@@ -15,7 +15,8 @@ File format (lefthook-style)
       # Alternatively, read targets from a per-project config file:
       project_config = "{source}/.driftwatch.toml"
       targets_key    = "compress.targets"   # dotted TOML key; default "compress.targets"
-      run     = "tar -czf {target}.tar.gz {target}"
+      run     = "tar -czf {target}.tar.gz.tmp -C {source} {target_name} && mv -f {target}.tar.gz.tmp {target}.tar.gz"
+      shell   = true                        # enable &&, pipes, redirects (default: false)
       wait    = true                        # block until done (default)
       timeout = 120                         # seconds; omit = no timeout
 
@@ -87,6 +88,7 @@ class HookCommand:
     targets_key: str = "compress.targets"               # dotted TOML key to read from project_config
     wait: bool = True
     timeout: int | None = None
+    shell: bool = False                                  # run via shell=True (enables &&, pipes, etc.)
 
 
 @dataclass
@@ -129,6 +131,7 @@ def load(path: Path) -> dict[str, HookEvent]:
                 targets_key=cmd_data.get("targets_key", "compress.targets"),
                 wait=bool(cmd_data.get("wait", True)),
                 timeout=cmd_data.get("timeout"),
+                shell=bool(cmd_data.get("shell", False)),
             ))
         result[event_name] = HookEvent(parallel=parallel, commands=commands)
     return result
@@ -223,16 +226,22 @@ def _run_command(
 def _exec(cmd: HookCommand, rendered: str, watch: Watch, event: str) -> None:
     log.info("hook [%s] %r: %s", event, cmd.name, rendered)
     env = _make_env(watch, event)
-    try:
-        args = shlex.split(rendered)
-    except ValueError as exc:
-        log.error("hook [%s] %r: cannot parse command: %s", event, cmd.name, exc)
-        return
+
+    if cmd.shell:
+        # Run via the shell so &&, pipes, and redirects work.
+        args: str | list[str] = rendered
+    else:
+        try:
+            args = shlex.split(rendered)
+        except ValueError as exc:
+            log.error("hook [%s] %r: cannot parse command: %s", event, cmd.name, exc)
+            return
 
     try:
         if cmd.wait:
             result = subprocess.run(
                 args,
+                shell=cmd.shell,
                 env=env,
                 timeout=cmd.timeout,
                 check=False,
@@ -242,11 +251,11 @@ def _exec(cmd: HookCommand, rendered: str, watch: Watch, event: str) -> None:
                     "hook [%s] %r exited %d", event, cmd.name, result.returncode
                 )
         else:
-            subprocess.Popen(args, env=env)
+            subprocess.Popen(args, shell=cmd.shell, env=env)
     except subprocess.TimeoutExpired:
         log.error("hook [%s] %r timed out after %ds", event, cmd.name, cmd.timeout)
     except FileNotFoundError:
-        log.error("hook [%s] %r: command not found: %s", event, cmd.name, args[0])
+        log.error("hook [%s] %r: command not found: %s", event, cmd.name, rendered if cmd.shell else args[0])  # type: ignore[index]
     except Exception:
         log.exception("hook [%s] %r failed", event, cmd.name)
 

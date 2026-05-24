@@ -170,11 +170,16 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
             if run is None:
                 raise HTTPException(404)
             if run.phase in (Phase.SCOUTING, Phase.SYNCING):
-                raise HTTPException(
-                    409,
-                    f"cannot delete a run that is actively {run.phase.value}; "
-                    "wait for it to finish or stop the daemon first",
-                )
+                # Allow deletion of orphaned runs (daemon restart, etc.) by checking
+                # whether the rclone process is still alive. If it's gone, the run
+                # can never complete on its own and it's safe to remove.
+                if _pid_alive(run.rclone_pid):
+                    raise HTTPException(
+                        409,
+                        f"cannot delete a run that is actively {run.phase.value} "
+                        f"(rclone pid {run.rclone_pid} is still running); "
+                        "stop the daemon first or wait for rclone to finish",
+                    )
             if run.phase == Phase.AWAITING_APPROVAL:
                 # Best-effort: unblock the executor's waiting thread before deleting
                 # the record.  If the queue is gone (e.g. daemon restart) this is a
@@ -272,3 +277,17 @@ def _run_dict(run: Run) -> dict:
 def _json_dumps(obj) -> str:
     import json
     return json.dumps(obj, default=str)
+
+
+def _pid_alive(pid: int | None) -> bool:
+    """Return True only if *pid* refers to a currently-running process."""
+    if pid is None:
+        return False
+    import os
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # process exists; we just lack permission to signal it
