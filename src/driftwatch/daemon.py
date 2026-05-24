@@ -52,6 +52,20 @@ def setup_logging(log_path: Path | None = None, *, level: int = logging.INFO) ->
 # PID file helpers
 # ---------------------------------------------------------------------------
 
+def _resolve_api_token(cfg: Config) -> None:
+    """If api_token is absent from the config, fall back to the OS keyring."""
+    if cfg.globals.api_token is not None:
+        return
+    try:
+        import keyring
+        token = keyring.get_password("driftwatch", "api_token")
+        if token:
+            cfg.globals.api_token = token
+            log.debug("api_token loaded from OS keyring")
+    except Exception:
+        pass  # keyring not installed or unavailable — no auth configured
+
+
 def write_pid(path: Path = PID_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(str(os.getpid()))
@@ -109,6 +123,7 @@ class Daemon:
         self._config: Config = Config.load(config_path)
         db_engine()  # create tables
         _abort_orphaned_runs()
+        _resolve_api_token(self._config)
         backends = self._build_backends(self._config)
         self.executor = Executor(backends)
         self.scheduler = Scheduler(self.executor)

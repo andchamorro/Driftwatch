@@ -124,6 +124,12 @@ def serve(
         raise typer.Exit(1)
 
     setup_logging()
+    # Guard against duplicate instances when run by a service manager that doesn't
+    # enforce uniqueness itself (e.g. running `drift serve` twice manually).
+    existing = _read_pid()
+    if existing is not None and _is_running(existing):
+        console.print(f"[red]Daemon already running (PID {existing}). Use `drift stop` first.[/red]")
+        raise typer.Exit(1)
     daemon = Daemon(config_path=config)
     console.print(
         f"[green]Driftwatch listening on "
@@ -493,6 +499,168 @@ def events(
 def version() -> None:
     from . import __version__
     console.print(f"Driftwatch {__version__}")
+
+
+# ---------------------------------------------------------------------------
+# service
+# ---------------------------------------------------------------------------
+
+service_app = typer.Typer(help="Manage the Driftwatch daemon as an OS service.")
+app.add_typer(service_app, name="service")
+
+
+def _svc():
+    from .service import get_service_manager
+    try:
+        return get_service_manager()
+    except RuntimeError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+
+
+@service_app.command("install")
+def service_install(
+    force: bool = typer.Option(False, "--force", help="overwrite existing unit"),
+) -> None:
+    """Install the service unit file (does not start the daemon)."""
+    try:
+        _svc().install(force=force)
+    except FileExistsError as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+        raise typer.Exit(1) from None
+
+
+@service_app.command("uninstall")
+def service_uninstall() -> None:
+    """Disable and remove the service unit file."""
+    _svc().uninstall()
+
+
+@service_app.command("enable")
+def service_enable() -> None:
+    """Enable and start the daemon at login."""
+    _svc().enable()
+
+
+@service_app.command("disable")
+def service_disable() -> None:
+    """Stop and disable the daemon from starting at login."""
+    _svc().disable()
+
+
+@service_app.command("start")
+def service_start() -> None:
+    """Start the daemon via the service manager."""
+    _svc().start()
+
+
+@service_app.command("stop")
+def service_stop() -> None:
+    """Stop the daemon via the service manager."""
+    _svc().stop()
+
+
+@service_app.command("restart")
+def service_restart() -> None:
+    """Restart the daemon via the service manager."""
+    _svc().restart()
+
+
+@service_app.command("status")
+def service_status() -> None:
+    """Show daemon service status."""
+    _svc().status()
+
+
+@service_app.command("logs")
+def service_logs(
+    follow: bool = typer.Option(False, "--follow", "-f", help="tail -f the log"),
+    lines: int = typer.Option(50, "--lines", "-n", help="number of lines to show"),
+) -> None:
+    """Show daemon logs."""
+    _svc().logs(follow=follow, lines=lines)
+
+
+# ---------------------------------------------------------------------------
+# secrets
+# ---------------------------------------------------------------------------
+
+secrets_app = typer.Typer(help="Manage Driftwatch secrets in the OS keyring.")
+app.add_typer(secrets_app, name="secrets")
+
+_KNOWN_KEYS = ["api_token"]
+_KEYRING_SERVICE = "driftwatch"
+
+
+def _keyring():
+    try:
+        import keyring
+        return keyring
+    except ImportError:
+        console.print(
+            "[red]The 'keyring' package is not installed. "
+            "Run: pip install keyring[/red]"
+        )
+        raise typer.Exit(1) from None
+
+
+@secrets_app.command("set")
+def secrets_set(
+    key: str = typer.Argument(..., help="secret key, e.g. api_token"),
+) -> None:
+    """Store a secret in the OS keyring (prompted; no echo)."""
+    import getpass
+    kr = _keyring()
+    value = getpass.getpass(f"{key}: ")
+    if not value:
+        console.print("[yellow]Empty value not stored.[/yellow]")
+        raise typer.Exit(1)
+    kr.set_password(_KEYRING_SERVICE, key, value)
+    console.print(f"[green]Stored {key!r} in keyring.[/green]")
+    if key == "api_token":
+        console.print(
+            "[dim]If you had api_token in driftwatch.toml, remove that line "
+            "— the TOML value overrides the keyring.[/dim]"
+        )
+
+
+@secrets_app.command("get")
+def secrets_get(
+    key: str = typer.Argument(..., help="secret key to retrieve"),
+) -> None:
+    """Print a stored secret (to stdout; be careful in shared terminals)."""
+    kr = _keyring()
+    value = kr.get_password(_KEYRING_SERVICE, key)
+    if value is None:
+        console.print(f"[yellow]{key!r} is not set in the keyring.[/yellow]")
+        raise typer.Exit(1)
+    console.print(value)
+
+
+@secrets_app.command("delete")
+def secrets_delete(
+    key: str = typer.Argument(..., help="secret key to remove"),
+) -> None:
+    """Remove a secret from the OS keyring."""
+    kr = _keyring()
+    try:
+        kr.delete_password(_KEYRING_SERVICE, key)
+        console.print(f"[green]Deleted {key!r} from keyring.[/green]")
+    except Exception:
+        console.print(f"[yellow]{key!r} was not found in the keyring.[/yellow]")
+
+
+@secrets_app.command("list")
+def secrets_list() -> None:
+    """List known secret keys and whether they are present in the keyring."""
+    kr = _keyring()
+    t = Table(title="Driftwatch secrets")
+    t.add_column("Key")
+    t.add_column("Status")
+    for key in _KNOWN_KEYS:
+        present = kr.get_password(_KEYRING_SERVICE, key) is not None
+        t.add_row(key, "[green]set[/green]" if present else "[dim]not set[/dim]")
+    console.print(t)
 
 
 def main() -> None:  # pragma: no cover

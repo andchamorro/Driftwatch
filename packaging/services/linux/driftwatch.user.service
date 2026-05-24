@@ -1,0 +1,28 @@
+[Unit]
+Description=Driftwatch sync daemon (user)
+Documentation=https://github.com/achamorro/driftwatch
+After=network-online.target graphical-session.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# %h expands to $HOME under systemd --user
+ExecStart=%h/.local/bin/drift serve --config %h/.config/driftwatch/driftwatch.toml
+# Inherit user PATH so rclone/rsync/ssh resolve correctly
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Secrets are stored in the OS keyring via the keyring library — no EnvironmentFile needed.
+# If you must pass an env variable (e.g. for SSH_AUTH_SOCK), uncomment:
+# EnvironmentFile=-%h/.config/driftwatch/env
+Restart=on-failure
+RestartSec=5
+# Let the daemon finish any in-progress sync before dying
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# systemd journal captures all stdout/stderr; the daemon also writes its own log file
+StandardOutput=journal
+StandardError=journal
+# Propagate SIGHUP for config reload (drift reset will also work)
+ExecReload=/bin/kill -HUP $MAINPID
+
+[Install]
+WantedBy=default.target
