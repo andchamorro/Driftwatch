@@ -41,8 +41,8 @@ def _make_config(*watches: Watch) -> Config:
 
 @pytest.fixture()
 def client(tmp_path: Path):
-    rclone = MagicMock()
-    executor = Executor(rclone)
+    backends = {"rclone": MagicMock()}
+    executor = Executor(backends)
     scheduler = MagicMock(spec=Scheduler)
     cfg = _make_config(_make_watch("docs"), _make_watch("photos"))
     app = create_app(scheduler, executor, lambda: cfg)
@@ -263,9 +263,7 @@ class TestAuth:
         return cfg
 
     def test_protected_route_no_token_returns_401(self):
-        from unittest.mock import MagicMock
-        rclone = MagicMock()
-        executor = Executor(rclone)
+        executor = Executor({"rclone": MagicMock()})
         scheduler = MagicMock(spec=Scheduler)
         cfg = self._make_cfg_with_token("secret123")
         app = create_app(scheduler, executor, lambda: cfg)
@@ -274,9 +272,7 @@ class TestAuth:
         assert r.status_code == 401
 
     def test_protected_route_wrong_token_returns_401(self):
-        from unittest.mock import MagicMock
-        rclone = MagicMock()
-        executor = Executor(rclone)
+        executor = Executor({"rclone": MagicMock()})
         scheduler = MagicMock(spec=Scheduler)
         cfg = self._make_cfg_with_token("secret123")
         app = create_app(scheduler, executor, lambda: cfg)
@@ -285,9 +281,7 @@ class TestAuth:
         assert r.status_code == 401
 
     def test_protected_route_correct_bearer_token(self):
-        from unittest.mock import MagicMock
-        rclone = MagicMock()
-        executor = Executor(rclone)
+        executor = Executor({"rclone": MagicMock()})
         scheduler = MagicMock(spec=Scheduler)
         cfg = self._make_cfg_with_token("secret123")
         app = create_app(scheduler, executor, lambda: cfg)
@@ -296,9 +290,7 @@ class TestAuth:
         assert r.status_code == 200
 
     def test_protected_route_x_api_token_header(self):
-        from unittest.mock import MagicMock
-        rclone = MagicMock()
-        executor = Executor(rclone)
+        executor = Executor({"rclone": MagicMock()})
         scheduler = MagicMock(spec=Scheduler)
         cfg = self._make_cfg_with_token("secret123")
         app = create_app(scheduler, executor, lambda: cfg)
@@ -307,9 +299,7 @@ class TestAuth:
         assert r.status_code == 200
 
     def test_health_exempt_from_auth(self):
-        from unittest.mock import MagicMock
-        rclone = MagicMock()
-        executor = Executor(rclone)
+        executor = Executor({"rclone": MagicMock()})
         scheduler = MagicMock(spec=Scheduler)
         cfg = self._make_cfg_with_token("secret123")
         app = create_app(scheduler, executor, lambda: cfg)
@@ -318,9 +308,7 @@ class TestAuth:
         assert r.status_code == 200
 
     def test_no_token_configured_allows_all(self):
-        from unittest.mock import MagicMock
-        rclone = MagicMock()
-        executor = Executor(rclone)
+        executor = Executor({"rclone": MagicMock()})
         scheduler = MagicMock(spec=Scheduler)
         cfg = _make_config(_make_watch("docs"))
         # api_token is None by default
@@ -332,9 +320,7 @@ class TestAuth:
 
 class TestCSRF:
     def test_post_without_json_content_type_rejected(self):
-        from unittest.mock import MagicMock
-        rclone = MagicMock()
-        executor = Executor(rclone)
+        executor = Executor({"rclone": MagicMock()})
         scheduler = MagicMock(spec=Scheduler)
         cfg = _make_config(_make_watch("docs"))
         app = create_app(scheduler, executor, lambda: cfg)
@@ -344,9 +330,7 @@ class TestCSRF:
         assert r.status_code == 415
 
     def test_post_with_json_content_type_allowed(self):
-        from unittest.mock import MagicMock
-        rclone = MagicMock()
-        executor = Executor(rclone)
+        executor = Executor({"rclone": MagicMock()})
         scheduler = MagicMock(spec=Scheduler)
         cfg = _make_config(_make_watch("docs"))
         app = create_app(scheduler, executor, lambda: cfg)

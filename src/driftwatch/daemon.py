@@ -16,7 +16,8 @@ from .api.app import create_app
 from .config import Config
 from .engine.events import BUS
 from .engine.executor import Executor
-from .engine.rclone import RcloneClient
+from .engine.backends.rclone import RcloneClient
+from .engine.backends.rsync import RsyncClient
 from .engine.scheduler import Scheduler
 from .state.db import engine as db_engine
 from .state.db import session
@@ -108,10 +109,17 @@ class Daemon:
         self._config: Config = Config.load(config_path)
         db_engine()  # create tables
         _abort_orphaned_runs()
-        self.rclone = RcloneClient(self._config.globals.rclone)
-        self.executor = Executor(self.rclone)
+        backends = self._build_backends(self._config)
+        self.executor = Executor(backends)
         self.scheduler = Scheduler(self.executor)
         self._stop = threading.Event()
+
+    @staticmethod
+    def _build_backends(cfg: Config) -> dict:
+        backends: dict = {"rclone": RcloneClient(cfg.globals.rclone)}
+        if cfg.globals.rsync is not None:
+            backends["rsync"] = RsyncClient(cfg.globals.rsync)
+        return backends
 
     def current_config(self) -> Config:
         return self._config

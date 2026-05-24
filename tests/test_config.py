@@ -110,3 +110,127 @@ mode = "bogus"
     )
     with pytest.raises(ConfigError):
         Config.load(cfg_path)
+
+
+# ---------------------------------------------------------------------------
+# Backend field tests
+# ---------------------------------------------------------------------------
+
+def test_config_defaults_to_rclone_backend(tmp_path: Path):
+    cfg_path = tmp_path / "driftwatch.toml"
+    cfg_path.write_text("""
+[watches.home]
+source = "/tmp"
+destination = "backup:home"
+mode = "sync"
+""")
+    cfg = Config.load(cfg_path)
+    assert cfg.watches["home"].backend == "rclone"
+
+
+def test_config_rsync_backend_local_dest(tmp_path: Path):
+    cfg_path = tmp_path / "driftwatch.toml"
+    cfg_path.write_text("""
+[global]
+rsync = "rsync"
+
+[watches.local]
+source = "/tmp/src"
+destination = "/backup/local"
+mode = "sync"
+backend = "rsync"
+""")
+    cfg = Config.load(cfg_path)
+    assert cfg.watches["local"].backend == "rsync"
+
+
+def test_config_rsync_backend_ssh_dest(tmp_path: Path):
+    cfg_path = tmp_path / "driftwatch.toml"
+    cfg_path.write_text("""
+[global]
+rsync = "rsync"
+
+[watches.remote]
+source = "/tmp/src"
+destination = "user@backup.local:/data"
+mode = "sync"
+backend = "rsync"
+""")
+    cfg = Config.load(cfg_path)
+    assert cfg.watches["remote"].backend == "rsync"
+
+
+def test_config_rsync_rejects_archive_mode(tmp_path: Path):
+    cfg_path = tmp_path / "driftwatch.toml"
+    cfg_path.write_text("""
+[global]
+rsync = "rsync"
+
+[watches.bad]
+source = "/tmp/src"
+destination = "/backup/bad"
+mode = "archive"
+backend = "rsync"
+""")
+    with pytest.raises(ConfigError, match="archive"):
+        Config.load(cfg_path)
+
+
+def test_config_rsync_rejects_versioned_mode(tmp_path: Path):
+    cfg_path = tmp_path / "driftwatch.toml"
+    cfg_path.write_text("""
+[global]
+rsync = "rsync"
+
+[watches.bad]
+source = "/tmp/src"
+destination = "/backup/bad"
+mode = "versioned"
+backend = "rsync"
+""")
+    with pytest.raises(ConfigError, match="versioned"):
+        Config.load(cfg_path)
+
+
+def test_config_rsync_rejects_cloud_destination(tmp_path: Path):
+    """rclone-style cloud remotes (e.g. 'backup:home') are not valid rsync destinations."""
+    cfg_path = tmp_path / "driftwatch.toml"
+    cfg_path.write_text("""
+[global]
+rsync = "rsync"
+
+[watches.cloud]
+source = "/tmp/src"
+destination = "backup:home"
+mode = "sync"
+backend = "rsync"
+""")
+    with pytest.raises(ConfigError):
+        Config.load(cfg_path)
+
+
+def test_config_rsync_requires_global_rsync_setting(tmp_path: Path):
+    """If a watch uses rsync backend but [global] rsync is not set, raise ConfigError."""
+    cfg_path = tmp_path / "driftwatch.toml"
+    cfg_path.write_text("""
+[watches.local]
+source = "/tmp/src"
+destination = "/backup/local"
+mode = "sync"
+backend = "rsync"
+""")
+    with pytest.raises(ConfigError, match="rsync"):
+        Config.load(cfg_path)
+
+
+def test_config_rejects_unknown_backend(tmp_path: Path):
+    cfg_path = tmp_path / "driftwatch.toml"
+    cfg_path.write_text("""
+[watches.x]
+source = "/tmp"
+destination = "r:x"
+mode = "sync"
+backend = "borgbackup"
+""")
+    with pytest.raises(ConfigError):
+        Config.load(cfg_path)

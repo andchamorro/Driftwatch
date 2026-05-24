@@ -15,11 +15,11 @@ from ..config import Watch
 from ..state.db import session
 from ..state.models import Phase, ProgressSample, Run
 from . import rules as rules_engine
+from .backends.base import BackendError, Progress, SyncBackend
 from .events import BUS
 from .hook_rules import HookEvent
 from .hook_rules import load as load_hook_rules
 from .hook_rules import run_event as run_hook_event
-from .rclone import Progress, RcloneClient, RcloneError
 from .tree import ChangePlan
 
 log = logging.getLogger(__name__)
@@ -32,8 +32,8 @@ ApprovalDecision = Literal["approve", "skip"]
 class Executor:
     """One Executor per daemon. Handles serialized runs per watch."""
 
-    def __init__(self, rclone: RcloneClient):
-        self.rclone = rclone
+    def __init__(self, backends: dict[str, SyncBackend]):
+        self.backends = backends
         # per-watch locks prevent concurrent runs on the same watch
         self._locks: dict[str, threading.Lock] = {}
         # per-run approval channels for awaiting user input
@@ -91,7 +91,7 @@ class Executor:
             self._finalize(run_id, Phase.COMPLETED)
             self._run_hook(watch, "post_sync", run_id)
             return run_id
-        except RcloneError as exc:
+        except BackendError as exc:
             self._finalize(run_id, Phase.FAILED, error=str(exc))
             self._run_hook(watch, "on_error", run_id)
             return run_id
@@ -105,10 +105,19 @@ class Executor:
     # Phases
     # ------------------------------------------------------------------
 
+    def _get_backend(self, watch: Watch) -> SyncBackend:
+        backend = self.backends.get(watch.backend)
+        if backend is None:
+            raise BackendError(
+                f"watch {watch.name!r}: backend {watch.backend!r} is not registered; "
+                f"check [global] {watch.backend} setting"
+            )
+        return backend
+
     def _scout_phase(self, watch: Watch, run_id: int) -> ChangePlan:
         self._run_hook(watch, "pre_scout", run_id)
         BUS.publish("run.scouting", run_id=run_id, watch=watch.name)
-        plan = self.rclone.scout(watch)
+        plan = self._get_backend(watch).scout(watch)
         with session() as s:
             run = s.get(Run, run_id)
             assert run is not None
@@ -211,7 +220,9 @@ class Executor:
                     s.commit()
             BUS.publish("run.rclone_pid", run_id=run_id, watch=watch.name, pid=pid)
 
-        self.rclone.sync(watch, backup_dir=backup_dir, on_progress=on_progress, on_pid=on_pid)
+        self._get_backend(watch).sync(
+            watch, backup_dir=backup_dir, on_progress=on_progress, on_pid=on_pid
+        )
 
     # ------------------------------------------------------------------
     # Helpers

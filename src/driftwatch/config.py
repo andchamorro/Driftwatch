@@ -30,6 +30,18 @@ _INTERVAL_RE = re.compile(
 # breaking existing configs.
 VALID_MODES = {"sync", "mirror", "copy", "archive", "versioned"}
 
+VALID_BACKENDS = {"rclone", "rsync"}
+
+# Modes that require rclone-specific features (--backup-dir) and therefore
+# cannot be used with the rsync backend.
+_RCLONE_ONLY_MODES = {"archive", "versioned"}
+
+# SSH rsync destinations must use an absolute path after the colon so they are
+# unambiguous: "host:/abs/path" or "user@host:/abs/path".  Rclone-style remotes
+# like "backup:home" (no leading slash) are therefore correctly rejected.
+import re as _re
+_RE_SSH_DEST = _re.compile(r"^([\w.\-]+@)?[\w.\-]+:/.+")
+
 
 class ConfigError(ValueError):
     pass
@@ -76,8 +88,9 @@ class Rules:
 class Watch:
     name: str
     source: Path
-    destination: str  # rclone remote spec, e.g. "backup:home"
+    destination: str  # rclone remote spec or rsync local/SSH path
     mode: str = "archive"  # sync | copy | archive | versioned
+    backend: str = "rclone"  # "rclone" | "rsync"
     interval: timedelta | None = None
     filters_file: Path | None = None
     bwlimit: str | None = None
@@ -91,11 +104,30 @@ class Watch:
             raise ConfigError(
                 f"watch {self.name!r}: mode must be one of {sorted(VALID_MODES)}"
             )
+        if self.backend not in VALID_BACKENDS:
+            raise ConfigError(
+                f"watch {self.name!r}: backend must be one of {sorted(VALID_BACKENDS)}"
+            )
+        if self.backend == "rsync":
+            if self.mode in _RCLONE_ONLY_MODES:
+                raise ConfigError(
+                    f"watch {self.name!r}: mode {self.mode!r} requires the rclone backend "
+                    f"(rsync does not support --backup-dir)"
+                )
+            dst = self.destination
+            is_local = dst.startswith("/") or dst.startswith("~")
+            is_ssh = _RE_SSH_DEST.match(dst) is not None
+            if not is_local and not is_ssh:
+                raise ConfigError(
+                    f"watch {self.name!r}: rsync destination must be an absolute local path "
+                    f"or SSH form (host:path, user@host:path); got {dst!r}"
+                )
 
 
 @dataclass
 class GlobalConfig:
     rclone: str = "rclone"
+    rsync: str | None = None   # path to rsync binary; None disables the rsync backend
     bwlimit: str | None = None
     api_host: str = "127.0.0.1"
     api_port: int = 7733
@@ -124,6 +156,12 @@ class Config:
             name: _load_watch(name, section, globals_)
             for name, section in watches_data.items()
         }
+        # Ensure rsync binary is configured when any watch uses that backend.
+        for name, w in watches.items():
+            if w.backend == "rsync" and globals_.rsync is None:
+                raise ConfigError(
+                    f"watch {name!r}: backend = \"rsync\" requires [global] rsync = \"<path>\""
+                )
         return cls(path=path, globals=globals_, watches=watches)
 
 
@@ -162,6 +200,7 @@ def _load_watch(name: str, data: dict, globals_: GlobalConfig) -> Watch:
         source=source,
         destination=destination,
         mode=data.get("mode", "archive"),
+        backend=data.get("backend", "rclone"),
         interval=parse_interval(data.get("interval")),
         filters_file=filters_file,
         bwlimit=data.get("bwlimit", globals_.bwlimit),
