@@ -70,6 +70,44 @@ def parse_interval(text: str | None) -> timedelta | None:
     return timedelta(days=parts["d"], hours=parts["h"], minutes=parts["m"])
 
 
+VALID_NOTIFY_BACKENDS = {"desktop", "log", "null"}
+
+_DEBOUNCE_RE = re.compile(r"^\s*(?P<n>\d+)\s*(?P<u>s|m|h)?\s*$", re.I)
+
+
+def _parse_debounce(text: str | int | None) -> int:
+    """Parse a debounce string like '30s', '2m', '1h' or a bare integer (seconds)."""
+    if text is None:
+        return 30
+    if isinstance(text, int):
+        return max(1, text)
+    m = _DEBOUNCE_RE.match(str(text))
+    if not m:
+        raise ConfigError(f"invalid debounce: {text!r} (expected e.g. '30s', '2m', '1h')")
+    n = int(m.group("n"))
+    unit = (m.group("u") or "s").lower()
+    return n * {"s": 1, "m": 60, "h": 3600}[unit]
+
+
+@dataclass
+class TriggerConfig:
+    """Opt-in device / network triggers for a watch.
+
+    Triggers fire events that the daemon turns into desktop notifications
+    and pending-trigger records visible in the TUI/web UI.
+    """
+    on_device_connect: str | None = None  # e.g. "uuid:1234-ABCD", "label:Photos"
+    on_network: str | None = None         # e.g. "ssid:CorpWifi", "subnet:10.20.0.0/16"
+    debounce_seconds: int = 30
+    require_idle: bool = True             # suppress if the watch is already running
+    notify: bool = True                   # send a desktop notification when triggered
+
+
+@dataclass
+class NotifyConfig:
+    backend: str = "desktop"   # "desktop" | "log" | "null"
+
+
 @dataclass
 class Rules:
     """Auto-approval rules.
@@ -96,6 +134,7 @@ class Watch:
     bwlimit: str | None = None
     rules: Rules = field(default_factory=Rules)
     hooks: dict[str, str] = field(default_factory=dict)  # event -> shell command
+    triggers: TriggerConfig | None = None
 
     def __post_init__(self):
         if self.mode == "mirror":
@@ -134,6 +173,7 @@ class GlobalConfig:
     api_token: str | None = None
     keep_all_days: int = 7
     keep_daily: int = 31
+    notifications: NotifyConfig = field(default_factory=NotifyConfig)
 
 
 @dataclass
@@ -168,9 +208,19 @@ class Config:
 def _load_globals(data: dict) -> GlobalConfig:
     g = GlobalConfig()
     for k, v in data.items():
-        if not hasattr(g, k):
+        if k == "notifications":
+            if not isinstance(v, dict):
+                raise ConfigError("[global].notifications must be a table")
+            backend = v.get("backend", "desktop")
+            if backend not in VALID_NOTIFY_BACKENDS:
+                raise ConfigError(
+                    f"[global].notifications.backend must be one of {sorted(VALID_NOTIFY_BACKENDS)}"
+                )
+            g.notifications = NotifyConfig(backend=backend)
+        elif not hasattr(g, k):
             raise ConfigError(f"[global]: unknown key {k!r}")
-        setattr(g, k, v)
+        else:
+            setattr(g, k, v)
     return g
 
 
@@ -195,6 +245,8 @@ def _load_watch(name: str, data: dict, globals_: GlobalConfig) -> Watch:
     else:
         filters_file = Path(filters_file).expanduser()
 
+    triggers = _load_triggers(data.get("triggers"))
+
     return Watch(
         name=name,
         source=source,
@@ -206,6 +258,19 @@ def _load_watch(name: str, data: dict, globals_: GlobalConfig) -> Watch:
         bwlimit=data.get("bwlimit", globals_.bwlimit),
         rules=rules,
         hooks=dict(data.get("hooks", {})),
+        triggers=triggers,
+    )
+
+
+def _load_triggers(data: dict | None) -> TriggerConfig | None:
+    if not data:
+        return None
+    return TriggerConfig(
+        on_device_connect=data.get("on_device_connect") or None,
+        on_network=data.get("on_network") or None,
+        debounce_seconds=_parse_debounce(data.get("debounce", 30)),
+        require_idle=bool(data.get("require_idle", True)),
+        notify=bool(data.get("notify", True)),
     )
 
 

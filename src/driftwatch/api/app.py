@@ -42,7 +42,13 @@ _TERMINAL_PHASES = {Phase.COMPLETED, Phase.FAILED, Phase.SKIPPED, Phase.ABORTED}
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
-def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastAPI:
+def create_app(
+    scheduler: Scheduler,
+    executor: Executor,
+    config_getter,
+    *,
+    pending_triggers: dict | None = None,
+) -> FastAPI:
     app = FastAPI(title="Driftwatch", version="0.1.0")
 
     def current_config() -> Config:
@@ -208,6 +214,31 @@ def create_app(scheduler: Scheduler, executor: Executor, config_getter) -> FastA
         if not ok:
             raise HTTPException(409, "run is not awaiting approval")
         return {"accepted": True}
+
+    # ---------------- Triggers ----------------
+
+    _pending = pending_triggers if pending_triggers is not None else {}
+
+    @app.get("/api/triggers", dependencies=[Depends(_require_auth)])
+    def list_triggers() -> list[dict]:
+        out = []
+        for watch_name, events in _pending.items():
+            for ev in events:
+                out.append({
+                    "watch": watch_name,
+                    "trigger_kind": ev.trigger_kind,
+                    "detail": ev.detail,
+                    "fired_at": ev.fired_at.isoformat(),
+                })
+        return out
+
+    @app.delete("/api/triggers/{watch_name}", dependencies=[Depends(_require_auth)])
+    def dismiss_triggers(watch_name: str) -> dict:
+        cfg = current_config()
+        if watch_name not in cfg.watches:
+            raise HTTPException(404, f"unknown watch: {watch_name}")
+        removed = len(_pending.pop(watch_name, []))
+        return {"dismissed": removed, "watch": watch_name}
 
     # ---------------- Events (SSE) ----------------
 

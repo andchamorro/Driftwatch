@@ -55,6 +55,17 @@ class Executor:
         except Exception:
             return False
 
+    def is_running(self, watch_name: str) -> bool:
+        """Return True if a sync run for *watch_name* is currently in progress."""
+        lock = self._locks.get(watch_name)
+        if lock is None:
+            return False
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+            return False
+        return True
+
     def run(self, watch: Watch, *, trigger: str = "scheduled") -> int:
         lock = self._locks.setdefault(watch.name, threading.Lock())
         if not lock.acquire(blocking=False):

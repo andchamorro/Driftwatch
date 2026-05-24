@@ -18,6 +18,8 @@ from .engine.events import BUS
 from .engine.executor import Executor
 from .engine.backends.rclone import RcloneClient
 from .engine.backends.rsync import RsyncClient
+from .engine.monitor import DeviceMonitor
+from .engine.notify import get_notifier
 from .engine.scheduler import Scheduler
 from .state.db import engine as db_engine
 from .state.db import session
@@ -127,6 +129,11 @@ class Daemon:
         backends = self._build_backends(self._config)
         self.executor = Executor(backends)
         self.scheduler = Scheduler(self.executor)
+        self._notifier = get_notifier(self._config)
+        self._monitor = DeviceMonitor(
+            self._config, is_running=self.executor.is_running
+        )
+        self._pending_triggers: dict[str, list] = {}
         self._stop = threading.Event()
 
     @staticmethod
@@ -139,11 +146,43 @@ class Daemon:
     def current_config(self) -> Config:
         return self._config
 
+    def _on_trigger(self, event) -> None:
+        """Called by DeviceMonitor when a debounced device/network event fires."""
+        from .engine.monitor.base import DeviceEvent
+        assert isinstance(event, DeviceEvent)
+        watch_obj = self._config.watches.get(event.watch_name)
+        if watch_obj is None:
+            return
+
+        triggers = watch_obj.triggers
+        if triggers and triggers.notify:
+            self._notifier.send(
+                "Driftwatch",
+                f"{event.watch_name}: {event.trigger_kind} detected — open app to sync",
+            )
+
+        log.info(
+            "trigger: %s event for %r — queuing run", event.trigger_kind, event.watch_name
+        )
+        self._pending_triggers.setdefault(event.watch_name, []).append(event)
+        threading.Thread(
+            target=self._run_triggered,
+            args=(watch_obj,),
+            daemon=True,
+            name=f"trigger-{event.watch_name}",
+        ).start()
+
+    def _run_triggered(self, watch_obj) -> None:
+        self._pending_triggers.get(watch_obj.name, [])  # peek — already logged
+        self.executor.run(watch_obj, trigger="device_event")
+        self._pending_triggers.pop(watch_obj.name, None)
+
     def reload(self) -> None:
         try:
             new_cfg = Config.load(self.config_path)
             self._config = new_cfg
             self.scheduler.apply(new_cfg)
+            self._monitor.apply(new_cfg.watches)
             self.executor.reload_hook_rules()
             log.info("reloaded config from %s", self.config_path)
         except Exception:
@@ -160,11 +199,18 @@ class Daemon:
 
         self.scheduler.start()
         self.scheduler.apply(self._config)
+        self._monitor.apply(self._config.watches)
+        self._monitor.start(self._on_trigger)
 
         config_watcher = threading.Thread(target=self._watch_config, daemon=True)
         config_watcher.start()
 
-        app = create_app(self.scheduler, self.executor, self.current_config)
+        app = create_app(
+            self.scheduler,
+            self.executor,
+            self.current_config,
+            pending_triggers=self._pending_triggers,
+        )
         BUS.publish("daemon.started")
 
         uv_config = uvicorn.Config(
@@ -194,6 +240,7 @@ class Daemon:
             server.run()
         finally:
             self.scheduler.shutdown()
+            self._monitor.stop()
             self._stop.set()
             remove_pid()
             log.info("daemon stopped")
