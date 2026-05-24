@@ -260,8 +260,28 @@ def _load_watch(name: str, data: dict, globals_: GlobalConfig) -> Watch:
         rules=rules,
         hooks=dict(data.get("hooks", {})),
         triggers=triggers,
-        extra_excludes=list(data.get("extra_excludes", [])),
+        extra_excludes=_load_extra_excludes(data, source),
     )
+
+
+def _load_extra_excludes(data: dict, source: Path) -> list[str]:
+    """Merge inline extra_excludes with any patterns from an excludes_file."""
+    inline = list(data.get("extra_excludes", []))
+    excludes_file = data.get("excludes_file")
+    if not excludes_file:
+        return inline
+    path = Path(excludes_file).expanduser()
+    if not path.is_absolute():
+        path = source / path
+    if not path.exists():
+        return inline
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib  # type: ignore[no-redef]
+    with path.open("rb") as fh:
+        local = tomllib.load(fh)
+    return inline + list(local.get("excludes", []))
 
 
 def _load_triggers(data: dict | None) -> TriggerConfig | None:
