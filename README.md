@@ -2,11 +2,11 @@
 
 **Watch your folders drift. Choose what floats.**
 
-Driftwatch is a personal sync/backup orchestrator built on [rclone]. It is
-*plan-then-apply*: before moving any bytes it runs a dry-run scout, computes
-the exact change set, checks your rules, and — depending on how you configured
-it — either proceeds automatically or waits for your approval from a local
-dashboard, CLI, or API.
+Driftwatch is a personal sync/backup orchestrator built on [rclone] and
+[rsync]. It is *plan-then-apply*: before moving any bytes it runs a dry-run
+scout, computes the exact change set, checks your rules, and — depending on
+how you configured it — either proceeds automatically or waits for your
+approval from a local dashboard, CLI, or API.
 
 > **Status:** v0.1 alpha. Do not rely on it as your only backup yet.
 
@@ -24,6 +24,7 @@ State lives in SQLite. A local HTTP + SSE API drives a web dashboard, a CLI,
 and anything else you want to script. It runs on macOS and Linux.
 
 [rclone]: https://rclone.org
+[rsync]: https://rsync.samba.org
 [`rclone_jobber`]: https://github.com/wolfv6/rclone_jobber
 [`thriftybackup`]: https://github.com/brechtm/thriftybackup
 
@@ -33,11 +34,27 @@ and anything else you want to script. It runs on macOS and Linux.
 - **Rule-gated approval**: threshold (bytes), max-deletes, glob patterns.
 - **Four sync modes**: `sync`, `copy` (additive, never deletes), `archive`
   (reverse-incremental via `--backup-dir`), `versioned` (dated suffixes).
+- **Pluggable backends**: `rclone` (cloud remotes, SFTP, S3, etc.) and `rsync`
+  (local paths and SSH targets via `~/.ssh/config`). Chosen per watch.
+- **Device & network triggers** — watches fire automatically when a USB drive
+  or SSH volume mounts, or when a network connection appears. Native OS APIs
+  only (IOKit + SystemConfiguration on macOS; udev + NetworkManager on Linux):
+  no polling loops.
+- **Pluggable notifications** — desktop (OS-native), log-only, or silent.
+  Per-watch opt-out via `notify = false`.
+- **OS service manager integration** — `drift service install/enable/start/…`
+  manages a systemd user unit (Linux) or a launchd LaunchAgent (macOS).
+  Ready-to-use unit templates ship in `packaging/services/`.
+- **Secrets in the OS keyring** — `drift secrets set api_token` stores
+  credentials in macOS Keychain / GNOME Keyring / KWallet. The TOML value
+  overrides the keyring when both are set.
 - **Dashboard** at `http://localhost:7733` — watches, recent runs, live event
   stream, interactive diff tree.
 - **HTTP API** (FastAPI) + **SSE** event stream.
 - **CLI** (`drift`) — thin client over the API.
-- **TUI** (`drift tui`) — interactive Textual dashboard: watches, live runs with live progress bar, approve/skip/delete, rclone PID column. API error responses surface the human-readable `detail` message in the status bar.
+- **TUI** (`drift tui`) — interactive Textual dashboard: watches, live runs
+  with live progress bar, approve/skip/delete, rclone PID column. API error
+  responses surface the human-readable `detail` message in the status bar.
 - **Hooks** per watch: `pre_scout`, `pre_sync`, `post_sync`, `on_error`.
 - **Config hot-reload** on file save (or via `drift reset`).
 - **Background daemon mode** (`drift daemon`) with PID management and safe
@@ -45,6 +62,9 @@ and anything else you want to script. It runs on macOS and Linux.
 - **Versioned config backups** — `drift reset` saves a timestamped snapshot
   before installing a new config; `drift reset --rollback` restores the last
   good backup.
+- **Per-watch exclude patterns** — inline via `extra_excludes` or in a local
+  TOML file (`excludes_file`) that lives next to the source and can be
+  version-controlled with the project.
 - **Per-project config** — drop a `.driftwatch.toml` in any watch source dir
   to declare project-specific compression targets (`[compress]`) and rclone
   sync exclusions (`[sync] exclude`), without touching shared config files.
@@ -67,8 +87,15 @@ pip install -e .
 uv pip install -e .
 ```
 
-`rclone` itself must be on your `$PATH` and configured
-(`rclone config`) with at least one remote.
+`rclone` must be on your `$PATH` and configured (`rclone config`) with at
+least one remote. `rsync` is required only for watches with `backend = "rsync"`.
+
+**Optional platform extras** (for device/network monitoring):
+
+```bash
+pip install -e ".[linux]"   # pyudev + dbus-next (Linux)
+pip install -e ".[macos]"   # pyobjc-framework-{IOKit,SystemConfiguration,…} (macOS)
+```
 
 ## Quick start
 
@@ -112,6 +139,54 @@ override with `drift daemon --log-file /path/to/app.log`.
 Config backups live in `~/.config/driftwatch/backups/` and are named
 `driftwatch-YYYYMMDD-HHMMSS.toml`.
 
+### OS service manager
+
+Run Driftwatch as a persistent user-scoped service that starts on login,
+restarts on crash, and integrates with system log tooling.
+
+**Linux (systemd user unit)**
+
+```bash
+drift service install               # writes ~/.config/systemd/user/driftwatch.service
+drift service enable                # enable auto-start on login
+drift service start                 # start now
+drift service status
+drift service logs                  # journalctl -u driftwatch --user -f
+drift service stop
+drift service disable
+```
+
+**macOS (launchd LaunchAgent)**
+
+```bash
+drift service install               # writes ~/Library/LaunchAgents/dev.driftwatch.daemon.user.plist
+drift service enable                # launchctl bootstrap
+drift service start
+drift service status
+drift service logs                  # tails ~/.local/share/driftwatch/driftwatch.log
+drift service stop
+drift service disable               # launchctl bootout
+```
+
+No secrets go in the unit file. The daemon reads the API token from the OS
+keyring at startup (see [Secrets](#secrets) below).
+
+### Secrets
+
+Store sensitive values in the OS keyring (macOS Keychain, GNOME Keyring,
+KWallet) instead of the TOML config:
+
+```bash
+drift secrets set api_token         # prompted securely; stored in OS keyring
+drift secrets get api_token         # print current value
+drift secrets delete api_token
+drift secrets list                  # list known keys
+```
+
+The daemon resolves `api_token` from the keyring automatically when it is
+absent from `driftwatch.toml`. A value in the TOML file always takes
+precedence over the keyring.
+
 ## Configuration
 
 `drift init` writes a starter file to `~/.config/driftwatch/driftwatch.toml`.
@@ -121,23 +196,32 @@ Every key below is optional unless marked **required**.
 # ── Global daemon settings ────────────────────────────────────────────────────
 [global]
 rclone       = "rclone"       # path/name of the rclone binary
+rsync        = "rsync"        # path/name of the rsync binary (enables the rsync backend)
 api_host     = "127.0.0.1"   # bind address for the HTTP API / dashboard
 api_port     = 7733           # bind port
 api_token    = ""             # if set, all API routes require  Authorization: Bearer <token>
+                              # prefer: drift secrets set api_token
 bwlimit      = "10M"          # global rclone bandwidth limit (e.g. "1M", "500K", off = omit)
 keep_all_days = 7             # retention: keep every snapshot for this many days
 keep_daily   = 31             # retention: keep one snapshot per day beyond keep_all_days
+
+# Desktop notification transport: "desktop" | "log" | "null"
+[global.notifications]
+backend = "desktop"
 
 
 # ── Watch definition ──────────────────────────────────────────────────────────
 # One [watches.<name>] section per sync pair. Name must be unique.
 [watches.documents]
-source       = "~/Documents"            # REQUIRED  local path (~ expanded)
-destination  = "backup:documents"       # REQUIRED  rclone remote path
-mode         = "archive"                # sync | copy | archive | versioned  (default: archive)
-interval     = "6h"                     # schedule: "30m", "2h", "1d 6h", …  (omit = manual only)
-filters_file = "~/.config/driftwatch/documents.filters"  # rclone --filter-from file (auto-detected if omitted)
-bwlimit      = "500K"                   # per-watch override of [global].bwlimit
+source         = "~/Documents"          # REQUIRED  local path (~ expanded)
+destination    = "backup:documents"     # REQUIRED  rclone remote, or absolute/SSH path for rsync
+backend        = "rclone"               # "rclone" (default) | "rsync"
+mode           = "archive"              # sync | copy | archive | versioned  (default: archive)
+interval       = "6h"                   # schedule: "30m", "2h", "1d 6h", …  (omit = manual only)
+filters_file   = "~/.config/driftwatch/documents.filters"  # rclone --filter-from / rsync --filter-from
+bwlimit        = "500K"                 # per-watch override of [global].bwlimit
+extra_excludes = [".DS_Store", "*.pyc"] # extra exclude patterns (appended to filters_file)
+excludes_file  = "~/Documents/.driftwatch.toml"  # local TOML with excludes = [...]; merged at load time
 
 
 # ── Auto-approval rules ───────────────────────────────────────────────────────
@@ -147,6 +231,17 @@ bwlimit      = "500K"                   # per-watch override of [global].bwlimit
 threshold              = "500M"         # require approval if planned transfer exceeds this size
 max_deletes            = 50             # require approval if more than N files would be deleted
 require_approval_globs = ["Secrets/**", "*.key"]  # require approval if any path matches
+
+
+# ── Device & network triggers ─────────────────────────────────────────────────
+# Fire a run automatically when a device connects or a network link appears.
+# Uses native OS APIs — no polling.
+[watches.documents.triggers]
+on_device_connect = true    # fire when a USB/external drive mounts
+on_network        = false   # fire when a network connection appears
+debounce_seconds  = 30      # ignore repeated events within this window
+require_idle      = true    # skip if a sync is already running for this watch
+notify            = true    # send a desktop notification when triggered
 
 
 # ── Hooks ─────────────────────────────────────────────────────────────────────
@@ -159,7 +254,25 @@ post_sync = "terminal-notifier -message 'Documents backed up'"
 on_error  = "osascript -e 'display notification \"Sync failed\" with title \"Driftwatch\"'"
 
 
-# ── Second watch (minimal example) ───────────────────────────────────────────
+# ── rsync watch example ───────────────────────────────────────────────────────
+# rsync supports "sync" and "copy" modes only (no archive/versioned).
+# Destinations: absolute local path, or SSH form  host:/abs/path  user@host:/abs/path
+[watches.projects]
+backend        = "rsync"
+source         = "~/Development/Projects"
+destination    = "/Volumes/ExternalSSD/Development/Projects"
+mode           = "sync"
+interval       = "1h"
+extra_excludes = [".DS_Store", ".venv", ".pytest_cache"]
+
+[watches.projects.triggers]
+on_device_connect = true
+debounce_seconds  = 30
+require_idle      = true
+notify            = true
+
+
+# ── Second watch (minimal rclone example) ─────────────────────────────────────
 [watches.photos]
 source      = "~/Pictures"
 destination = "backup:photos"
@@ -168,20 +281,66 @@ mode        = "copy"                    # additive only — never delete from re
 
 ### Sync modes
 
-| Mode | rclone command | Deletes at destination? | Notes |
+| Mode | Backend | Deletes at destination? | Notes |
 |---|---|---|---|
-| `sync` | `rclone sync` | Yes | Exact mirror — destination always matches source |
-| `copy` | `rclone copy` | **No** | Additive only — new/changed files copied, nothing removed |
-| `archive` | `rclone sync … --backup-dir` | Soft (moved) | Superseded files moved to `destination/archive/<timestamp>/` before sync |
-| `versioned` | `rclone sync … --backup-dir --suffix` | Soft (renamed) | Superseded files renamed with a timestamp suffix in a dated backup dir |
+| `sync` | rclone / rsync | Yes | Exact mirror — destination always matches source |
+| `copy` | rclone / rsync | **No** | Additive only — new/changed files copied, nothing removed |
+| `archive` | rclone only | Soft (moved) | Superseded files moved to `destination/archive/<timestamp>/` before sync |
+| `versioned` | rclone only | Soft (renamed) | Superseded files renamed with a timestamp suffix in a dated backup dir |
 
-Use `copy` when you want a pure accumulation remote — good for append-only logs,
-photo imports, or any destination you never want files removed from.
+Use `copy` when you want a pure accumulation remote — good for append-only
+logs, photo imports, or any destination you never want files removed from.
 
-**Filter files** — if `filters_file` is not set, Driftwatch automatically uses
-`~/.config/driftwatch/<watch-name>.filters` if that file exists.
-The file is passed to rclone as `--filter-from` and follows standard
-[rclone filter syntax](https://rclone.org/filtering/).
+### rsync backend
+
+Set `backend = "rsync"` on any watch and `rsync = "rsync"` (or an absolute
+path) in `[global]`.
+
+**Supported destination forms:**
+
+```
+/Volumes/ExternalSSD/backups       # absolute local path
+~/Backups                          # ~ expanded at daemon startup
+host:/absolute/path                # SSH via ~/.ssh/config (must use absolute path after :)
+user@host:/absolute/path           # SSH with explicit user
+```
+
+Cloud remotes (`backup:photos`) are rclone-only. `archive` and `versioned`
+modes are rclone-only (`--backup-dir` has no rsync equivalent).
+
+**Filter files** — if `filters_file` is not set, Driftwatch automatically
+uses `~/.config/driftwatch/<watch-name>.filters` if that file exists.
+For rclone watches the file is passed as `--filter-from`; for rsync watches
+as `--filter-from` (rsync filter syntax, one rule per line).
+
+### Exclude patterns
+
+Three ways to exclude paths from a watch, applied in order:
+
+1. **`filters_file`** — a full rclone or rsync filter file for complex rules.
+2. **`extra_excludes`** — inline list in the watch config:
+   ```toml
+   extra_excludes = [".DS_Store", ".venv", "*.pyc"]
+   ```
+3. **`excludes_file`** — path to a local TOML file with `excludes = [...]`.
+   Relative paths are resolved from the watch source directory:
+   ```toml
+   excludes_file = ".driftwatch.toml"
+   ```
+   The file format:
+   ```toml
+   # ~/Development/MyProject/.driftwatch.toml
+   excludes = [
+       ".DS_Store",
+       ".pytest_cache",
+       ".venv",
+   ]
+   ```
+   `excludes_file` keeps project-specific patterns in the project's own
+   repository so they travel with the code.
+
+All three sources are merged and applied to both the scout (dry-run) and the
+actual sync, so the change plan always reflects what will actually transfer.
 
 ### Hook rules (`hooks.toml`)
 
@@ -276,6 +435,16 @@ sections.
 ```toml
 # ~/MyProject/.driftwatch.toml
 
+# ── Sync exclusions (used by excludes_file in driftwatch.toml) ────────────────
+# Patterns are passed to the backend as --exclude arguments.
+# Applied to both the scout dry-run and the actual sync.
+excludes = [
+    ".DS_Store",
+    ".pytest_cache",
+    ".venv",
+    ".ruff_cache",
+]
+
 # ── Compression targets ───────────────────────────────────────────────────────
 # Directories (relative to the project root) that are compressed into tarballs
 # before each sync by the hook command in hooks.toml.
@@ -286,16 +455,15 @@ targets = [
     "data",          # raw datasets
 ]
 
-# ── Sync exclusions ───────────────────────────────────────────────────────────
+# ── rclone sync exclusions (legacy, rclone-only) ──────────────────────────────
 # rclone --exclude patterns applied automatically to every scout and sync run
-# for the watch whose source dir contains this file.
-# These are additive to the watch's filters_file.
+# for rclone-backed watches. Additive to the watch's filters_file.
 [sync]
 exclude = [
     ".pixi/",        # matches any .pixi/ dir anywhere in the tree (recursive)
-    ".snakemake/",   # matches any .snakemake/ dir anywhere in the tree
+    ".snakemake/",
     "/.venv/",       # leading / anchors to the project root only
-    "*.pyc",         # matches any .pyc file at any depth
+    "*.pyc",
 ]
 ```
 
@@ -307,9 +475,6 @@ exclude = [
 | `/.pixi/` | Only the **root-level** `.pixi/` directory |
 | `*.pyc` | Any file ending in `.pyc` at any depth |
 | `build/**` | Everything inside any `build/` directory |
-
-`[sync] exclude` entries are read at scout time as well, so the dry-run change
-plan already reflects what will actually be uploaded.
 
 ## HTTP API
 
@@ -325,6 +490,8 @@ plan already reflects what will actually be uploaded.
 | POST     | `/api/runs/{id}/approve`          | approve an awaiting run                      |
 | POST     | `/api/runs/{id}/skip`             | skip an awaiting run                         |
 | DELETE   | `/api/runs/{id}`                  | delete a completed/failed/skipped/awaiting_approval run |
+| GET      | `/api/triggers`                   | list pending device/network trigger events   |
+| DELETE   | `/api/triggers/{watch}`           | dismiss pending triggers for a watch         |
 | GET      | `/api/events`                     | SSE stream                                   |
 
 **409 semantics**
@@ -365,12 +532,28 @@ Every hook command is invoked with the following env vars:
 
 ```
 src/driftwatch/
-  cli.py               # Typer CLI
-  daemon.py            # lifecycle + uvicorn
-  config.py            # TOML loader, watch model, load_project_config
-  api/app.py           # FastAPI routes + SSE
+  cli.py               # Typer CLI (drift service, drift secrets, …)
+  daemon.py            # lifecycle + uvicorn + DeviceMonitor wiring
+  config.py            # TOML loader, watch model, excludes_file support
+  service.py           # OS service manager (systemd / launchd)
+  api/app.py           # FastAPI routes + SSE  (/api/triggers included)
   engine/
-    rclone.py          # subprocess + JSON-log parser
+    backends/
+      base.py          # SyncBackend protocol, Progress, BackendError
+      rclone.py        # rclone subprocess + JSON-log parser
+      rsync.py         # rsync subprocess + itemize-changes parser
+    monitor/
+      __init__.py      # DeviceMonitor facade (debounce, idle-guard)
+      base.py          # MonitorBackend protocol, DeviceEvent
+      linux.py         # pyudev (udev/Netlink) + dbus-next (NetworkManager)
+      macos.py         # IOKit DiskArbitration + SystemConfiguration
+      null.py          # no-op fallback
+    notify/
+      __init__.py      # get_notifier() factory
+      base.py          # Notifier protocol, Urgency type
+      desktop.py       # osascript / terminal-notifier / notify-send
+      log.py           # log line notifier
+      null.py          # silent no-op
     tree.py            # change plan + hierarchical tree
     rules.py           # auto-approval rule evaluation
     executor.py        # scout → rule → sync state machine
@@ -383,6 +566,11 @@ src/driftwatch/
   tui/
     app.py             # Textual terminal dashboard
   web/                 # dashboard (vanilla HTML + JS)
+packaging/
+  services/
+    linux/driftwatch.user.service          # systemd user unit template
+    macos/dev.driftwatch.daemon.user.plist # launchd LaunchAgent template
+    validate.sh                            # smoke-test script
 ```
 
 ## Roadmap
@@ -393,6 +581,7 @@ src/driftwatch/
 - Restore workflow (`drift restore <watch> --at <timestamp>`)
 - Prometheus `/metrics` endpoint
 - Packaged SvelteKit dashboard with history charts
+- Remote notifications (ntfy, Slack) as pluggable notifier backends
 
 ## License
 

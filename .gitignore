@@ -36,6 +36,7 @@ driftwatch.log
 .driftwatch
 
 # Agent / assistant tooling (repo-local)
+.agents/
 .claude/
 .opencode/
 skills-lock.json
