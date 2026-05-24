@@ -74,8 +74,8 @@ class RcloneClient:
     # Scout (dry-run) — produce a ChangePlan
     # ------------------------------------------------------------------
 
-    def scout(self, watch: Watch, backup_dir: str | None = None) -> ChangePlan:
-        args = self._sync_args(watch, backup_dir=backup_dir, dry_run=True)
+    def scout(self, watch: Watch, *, extra_excludes: Iterable[str] = (), backup_dir: str | None = None) -> ChangePlan:
+        args = self._sync_args(watch, backup_dir=backup_dir, dry_run=True, extra_excludes=extra_excludes)
         plan = ChangePlan()
         for log in self._stream_json(args):
             entry = _log_to_entry(log)

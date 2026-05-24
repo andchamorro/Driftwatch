@@ -135,6 +135,7 @@ class Watch:
     rules: Rules = field(default_factory=Rules)
     hooks: dict[str, str] = field(default_factory=dict)  # event -> shell command
     triggers: TriggerConfig | None = None
+    extra_excludes: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.mode == "mirror":
@@ -259,6 +260,7 @@ def _load_watch(name: str, data: dict, globals_: GlobalConfig) -> Watch:
         rules=rules,
         hooks=dict(data.get("hooks", {})),
         triggers=triggers,
+        extra_excludes=list(data.get("extra_excludes", [])),
     )
 
 

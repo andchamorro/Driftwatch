@@ -71,8 +71,8 @@ class RsyncClient:
     # Scout
     # ------------------------------------------------------------------
 
-    def scout(self, watch: Watch) -> ChangePlan:
-        args = self._base_args(watch, dry_run=True) + [
+    def scout(self, watch: Watch, *, extra_excludes: Iterable[str] = ()) -> ChangePlan:
+        args = self._base_args(watch, dry_run=True, extra_excludes=extra_excludes) + [
             "--itemize-changes",
             "--out-format=%i|%l|%n",
         ]

@@ -128,7 +128,7 @@ class Executor:
     def _scout_phase(self, watch: Watch, run_id: int) -> ChangePlan:
         self._run_hook(watch, "pre_scout", run_id)
         BUS.publish("run.scouting", run_id=run_id, watch=watch.name)
-        plan = self._get_backend(watch).scout(watch)
+        plan = self._get_backend(watch).scout(watch, extra_excludes=watch.extra_excludes)
         with session() as s:
             run = s.get(Run, run_id)
             assert run is not None
@@ -232,7 +232,11 @@ class Executor:
             BUS.publish("run.rclone_pid", run_id=run_id, watch=watch.name, pid=pid)
 
         self._get_backend(watch).sync(
-            watch, backup_dir=backup_dir, on_progress=on_progress, on_pid=on_pid
+            watch,
+            backup_dir=backup_dir,
+            extra_excludes=watch.extra_excludes,
+            on_progress=on_progress,
+            on_pid=on_pid,
         )
 
     # ------------------------------------------------------------------
