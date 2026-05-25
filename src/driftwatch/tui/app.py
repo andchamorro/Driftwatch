@@ -30,6 +30,8 @@ from .api_client import APIClient
 from .chords import ChordRecognizer, DEFAULT_CHORD_MAP, Match, Pending, Invalid
 from .commands import REGISTRY
 from .screens.dashboard import DashboardScreen
+from .screens.watch_edit import WatchEditScreen
+from .screens.project_excludes import ProjectExcludesScreen
 from .state import AppState
 from .widgets.command_bar import CommandBar
 
@@ -202,12 +204,16 @@ class DriftwatchTUI(App[None]):
             if hasattr(screen, "action_trigger_run") and name:
                 screen._selected_watch = name
                 await screen.action_trigger_run()
-        elif msg.startswith("__watch_new__"):
-            self.notify("Watch editor — coming in Step 5", timeout=2)
+        elif msg == "__watch_new__":
+            await self.push_screen(WatchEditScreen(self._state))
         elif msg.startswith("__watch_edit__"):
-            self.notify("Watch editor — coming in Step 5", timeout=2)
+            name = msg.removeprefix("__watch_edit__") or None
+            if not name:
+                screen = self.screen
+                name = getattr(screen, "_selected_watch", None)
+            await self.push_screen(WatchEditScreen(self._state, existing_name=name))
         elif msg.startswith("__watch_delete__"):
-            self.notify("Watch delete — coming in Step 5", timeout=2)
+            self.notify("Watch delete — add confirm modal in next iteration", timeout=2)
         elif msg.startswith("__run_approve__"):
             run_id_str = msg.removeprefix("__run_approve__")
             if run_id_str.isdigit():
@@ -242,8 +248,20 @@ class DriftwatchTUI(App[None]):
             self.notify("Service control — coming in Step 6", timeout=2)
         elif msg.startswith("__secret_"):
             self.notify("Secrets — coming in Step 6", timeout=2)
-        elif msg.startswith("__exclude_"):
-            self.notify("Project excludes — coming in Step 5", timeout=2)
+        elif msg.startswith("__exclude_edit__"):
+            screen = self.screen
+            watch = getattr(screen, "_selected_watch", None)
+            await self.push_screen(ProjectExcludesScreen(self._state, selected_watch=watch))
+        elif msg.startswith("__exclude_add__"):
+            pattern = msg.removeprefix("__exclude_add__")
+            screen = self.screen
+            watch = getattr(screen, "_selected_watch", None)
+            ex_screen = ProjectExcludesScreen(self._state, selected_watch=watch)
+            if pattern:
+                ex_screen._patterns = [pattern]
+            await self.push_screen(ex_screen)
+        elif msg.startswith("__exclude_remove__"):
+            self.notify("Use :exclude edit to remove patterns", timeout=2)
         elif msg.startswith("__set__"):
             self.notify("Config set — coming in Step 6", timeout=2)
 

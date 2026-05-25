@@ -296,6 +296,15 @@ def _load_triggers(data: dict | None) -> TriggerConfig | None:
     )
 
 
+def validate_watch_dict(name: str, data: dict, globals_: GlobalConfig | None = None) -> Watch:
+    """Validate *data* as a [watches.<name>] table without disk I/O.
+
+    Returns a fully-constructed Watch on success; raises ConfigError on failure.
+    Used by the TUI watch editor for inline validation.
+    """
+    return _load_watch(name, data, globals_ or GlobalConfig())
+
+
 PROJECT_CONFIG_NAME = ".driftwatch.toml"
 
 

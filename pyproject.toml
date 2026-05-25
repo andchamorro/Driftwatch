@@ -36,6 +36,7 @@ dependencies = [
     "watchfiles>=0.21",
     "textual>=0.60",
     "keyring>=24.0",
+    "tomlkit>=0.13",
 ]
 
 [project.optional-dependencies]

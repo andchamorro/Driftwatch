@@ -112,6 +112,9 @@ class DashboardScreen(Screen):
         Binding("s", "skip_run", "Skip", show=True),
         Binding("d", "delete_run", "Delete", show=True),
         Binding("R", "refresh", "Refresh", show=True),
+        Binding("n", "watch_new", "New watch", show=True),
+        Binding("e", "watch_edit", "Edit watch", show=True),
+        Binding("p", "project_excludes", "Excludes", show=True),
     ]
 
     CSS = """
@@ -524,7 +527,32 @@ class DashboardScreen(Screen):
         self._set_status("Refreshing…")
         self._do_refresh()
 
+    async def action_watch_new(self) -> None:
+        from ..screens.watch_edit import WatchEditScreen
+        await self.app.push_screen(WatchEditScreen(self._state))
+
+    async def action_watch_edit(self) -> None:
+        from ..screens.watch_edit import WatchEditScreen
+        await self.app.push_screen(WatchEditScreen(self._state, self._selected_watch))
+
+    async def action_project_excludes(self) -> None:
+        from ..screens.project_excludes import ProjectExcludesScreen
+        await self.app.push_screen(ProjectExcludesScreen(self._state, self._selected_watch))
+
     # ------------------------------------------------------------------
 
     def _set_status(self, msg: str) -> None:
         self.query_one("#status", Static).update(msg)
+
+    def _set_chord_hint(self, prefix: str) -> None:
+        """Display or clear the pending chord prefix in the status bar."""
+        if prefix:
+            self._set_status(f"[cyan]chord: {prefix} …[/cyan]")
+        else:
+            # Restore connected status
+            n = len(self._state.known_runs)
+            watches_n = self.query_one("#watches", DataTable).row_count
+            self._set_status(
+                f"[green]● Connected[/green]  {watches_n} watch{'es' if watches_n != 1 else ''}"
+                f"  {n} run{'s' if n != 1 else ''}"
+            )
