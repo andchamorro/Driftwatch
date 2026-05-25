@@ -30,6 +30,7 @@ from .api_client import APIClient
 from .chords import ChordRecognizer, DEFAULT_CHORD_MAP, Match, Pending, Invalid
 from .commands import REGISTRY
 from .screens.dashboard import DashboardScreen
+from .screens.help import HelpScreen
 from .screens.watch_edit import WatchEditScreen
 from .screens.project_excludes import ProjectExcludesScreen
 from .screens.settings import SettingsScreen
@@ -49,6 +50,7 @@ class DriftwatchTUI(App[None]):
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
         Binding("question_mark", "help", "Help", show=True),
+        Binding("f1", "help", "Help", show=False),
         Binding("2", "goto_settings", "Settings", show=False),
         Binding("4", "goto_service", "Service", show=False),
     ]
@@ -134,7 +136,7 @@ class DriftwatchTUI(App[None]):
         if isinstance(result, Match):
             self._update_chord_status("")
             event.prevent_default()
-            await self._dispatch_action(result.action)
+            await self._run_chord_action(result.action)
             return
 
         if isinstance(result, Invalid):
@@ -146,7 +148,7 @@ class DriftwatchTUI(App[None]):
 
         # Idle — let normal Textual key dispatch proceed
 
-    async def _dispatch_action(self, action: str) -> None:
+    async def _run_chord_action(self, action: str) -> None:
         """Route a chord-resolved action name to an app or screen action."""
         # Map action names to app actions
         _APP_ACTIONS = {
@@ -275,7 +277,7 @@ class DriftwatchTUI(App[None]):
                     pass
             self.notify(f"Accent: {color}  (live accent override coming with TCSS variables)", timeout=3)
         elif msg.startswith("__help__"):
-            await self.action_help()
+            self.push_screen(HelpScreen())
         elif msg.startswith("__service__"):
             await self.push_screen(ServiceScreen(self._state))
         elif msg.startswith("__secret_set__"):
@@ -323,7 +325,7 @@ class DriftwatchTUI(App[None]):
     # ------------------------------------------------------------------
 
     def action_help(self) -> None:
-        self.notify("Help screen — coming in Step 8", timeout=2)
+        self.push_screen(HelpScreen())
 
     async def action_goto_settings(self) -> None:
         await self.push_screen(SettingsScreen(self._state))
