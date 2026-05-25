@@ -36,8 +36,10 @@ _RE_TRANSFER = re.compile(r"^([<>.ch\*]\S*)\|(\d+)\|(.+)$")
 
 # rsync --info=progress2 progress lines (no-human-readable bytes).
 # Example: "      1,234,567  45%    2.50MB/s    0:00:33 (xfr#3, to-chk=10/50)"
+# IGNORECASE: rsync uses 'kB/s' (lowercase k) for slow transfers.
 _RE_PROGRESS = re.compile(
-    r"^\s*([\d,]+)\s+(\d+)%\s+([\d.]+)([KMGT]?)B/s\s+(\d+):(\d+):(\d+)"
+    r"^\s*([\d,]+)\s+(\d+)%\s+([\d.]+)([KMGT]?)B/s\s+(\d+):(\d+):(\d+)",
+    re.IGNORECASE,
 )
 
 _SPEED_UNITS = {"": 1, "K": 1_000, "M": 1_000_000, "G": 1_000_000_000, "T": 1_000_000_000_000}
@@ -179,8 +181,13 @@ class RsyncClient:
 
         assert proc.stdout is not None
         try:
-            for line in proc.stdout:
-                yield line.rstrip("\n")
+            for raw in proc.stdout:
+                # rsync --info=progress2 uses \r to overwrite the progress line
+                # in terminal mode; when piped it may still embed \r characters.
+                # Split on \r so each progress update is processed separately.
+                for segment in raw.rstrip("\n").split("\r"):
+                    if segment.strip():
+                        yield segment
         finally:
             proc.wait()
 

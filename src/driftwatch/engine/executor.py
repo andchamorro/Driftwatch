@@ -277,7 +277,12 @@ class Executor:
                 run.error = error
             # Promote live snapshot to final totals on success; clear on terminal phase.
             if phase == Phase.COMPLETED:
-                run.transferred_bytes = run.current_transferred_bytes
+                if run.current_transferred_bytes > 0:
+                    run.transferred_bytes = run.current_transferred_bytes
+                elif run.planned_bytes:
+                    # No live progress captured (sync completed before first progress
+                    # callback — common for small/fast local rsync transfers).
+                    run.transferred_bytes = run.planned_bytes
             run.current_transferred_bytes = 0
             run.current_speed_bps = None
             run.current_eta_seconds = None
