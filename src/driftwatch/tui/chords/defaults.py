@@ -8,20 +8,20 @@ from __future__ import annotations
 
 DEFAULT_CHORD_MAP: dict = {
     "ctrl+x": {
-        "ctrl+w": "watch.edit",
-        "ctrl+n": "watch.new",
-        "ctrl+d": "watch.delete",
-        "ctrl+p": "exclude.edit",
-        "ctrl+s": "form.save",
-        "ctrl+c": "app.quit",
-        "ctrl+r": "config.reload",
+        "ctrl+w": "watch_edit",       # → DashboardScreen.action_watch_edit
+        "ctrl+n": "watch_new",        # → DashboardScreen.action_watch_new
+        "ctrl+d": "watch_delete",     # → DashboardScreen.action_watch_delete
+        "ctrl+p": "project_excludes", # → DashboardScreen.action_project_excludes
+        "ctrl+s": "save",             # → SettingsScreen/WatchEditScreen.action_save
+        "ctrl+c": "app.quit",         # → App._APP_ACTIONS direct
+        "ctrl+r": "refresh",          # → DashboardScreen.action_refresh
     },
     "ctrl+c": {
-        "ctrl+r": "watch.run",
-        "ctrl+a": "run.approve",
-        "ctrl+k": "run.skip",
-        "ctrl+d": "run.delete",
-        "ctrl+t": "theme.cycle",
-        "ctrl+l": "events.focus",
+        "ctrl+r": "trigger_run",  # → DashboardScreen.action_trigger_run
+        "ctrl+a": "approve",      # → DashboardScreen.action_approve
+        "ctrl+k": "skip_run",     # → DashboardScreen.action_skip_run
+        "ctrl+d": "delete_run",   # → DashboardScreen.action_delete_run
+        "ctrl+t": "theme.cycle",  # → App._APP_ACTIONS direct
+        "ctrl+l": "events_focus", # → DashboardScreen.action_events_focus
     },
 }

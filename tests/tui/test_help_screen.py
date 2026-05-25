@@ -72,4 +72,4 @@ class TestHelpScreenRender:
     def test_chord_rows_include_watch_edit(self):
         rows = _flatten_chords(DEFAULT_CHORD_MAP)
         actions = [action for _, action in rows]
-        assert "watch.edit" in actions
+        assert "watch_edit" in actions

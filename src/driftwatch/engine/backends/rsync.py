@@ -242,8 +242,8 @@ def _itemize_to_op(itemize: str) -> str | None:
 
 
 _RE_BWLIMIT = re.compile(r"^\s*(?P<num>[\d.]+)\s*(?P<unit>[KMGT]?)B?\s*$", re.I)
-# Bare number = bytes/s; K/M/G = binary multiples (matching rclone's convention)
-_BWLIMIT_UNITS = {"": 1, "K": 1024, "M": 1024 * 1024, "G": 1024 * 1024 * 1024}
+# Bare number = bytes/s; K/M/G/T = binary multiples (matching rclone's convention)
+_BWLIMIT_UNITS = {"": 1, "K": 1024, "M": 1024 * 1024, "G": 1024 * 1024 * 1024, "T": 1024 ** 4}
 
 
 def _parse_bwlimit_to_kbps(bwlimit: str) -> int | None:

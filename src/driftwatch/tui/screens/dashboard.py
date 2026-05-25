@@ -50,7 +50,7 @@ _EVENT_PHASE: dict[str, str] = {
 
 
 def _fmt_bytes(n: int | None) -> str:
-    if not n:
+    if n is None:
         return "—"
     for unit in ("B", "K", "M", "G", "T"):
         if abs(n) < 1024:
@@ -315,10 +315,13 @@ class DashboardScreen(Screen):
                     backoff = 1  # reset on each received event
                     self._on_event(ev, log)
             except Exception:
+                pass
+            finally:
+                # CancelledError (BaseException) also reaches here — keeps field accurate
                 self._state.sse_connected = False
-                self._set_status(f"[yellow]◌ Reconnecting in {backoff}s…[/yellow]")
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 10)
+            self._set_status(f"[yellow]◌ Reconnecting in {backoff}s…[/yellow]")
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 10)
 
     def _on_event(self, ev: dict, log: RichLog) -> None:
         self._last_sse_at = time.monotonic()
@@ -548,6 +551,16 @@ class DashboardScreen(Screen):
     async def action_project_excludes(self) -> None:
         from ..screens.project_excludes import ProjectExcludesScreen
         await self.app.push_screen(ProjectExcludesScreen(self._state, self._selected_watch))
+
+    def action_watch_delete(self) -> None:
+        name = self._selected_watch or "<name>"
+        self._set_status(f"[yellow]Use  :watch delete {name}  to confirm deletion[/yellow]")
+
+    def action_events_focus(self) -> None:
+        try:
+            self.query_one("#events").focus()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
 

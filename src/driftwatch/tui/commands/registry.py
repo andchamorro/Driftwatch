@@ -67,26 +67,39 @@ class CommandRegistry:
     def complete(self, line: str, state: "AppState") -> list[str]:
         """Return completion candidates for the current partial input."""
         tokens = tokenize(line)
+        trailing_space = line.endswith(" ")
 
-        # No tokens or completing the first token → complete command names
-        if not tokens or (len(tokens) == 1 and not line.rstrip().endswith(" ")):
-            prefix = tokens[0] if tokens else ""
+        # No tokens → complete all command names
+        if not tokens:
+            return list(self._commands)
+
+        # Find the longest matching command name prefix (same as parse_and_run)
+        cmd = None
+        name_len = 0
+        for length in range(min(3, len(tokens)), 0, -1):
+            candidate_name = " ".join(tokens[:length])
+            candidate = self._commands.get(candidate_name)
+            if candidate is not None:
+                cmd = candidate
+                name_len = length
+                break
+
+        # Still typing the command name itself → complete command names
+        if cmd is None or (not trailing_space and name_len == len(tokens)):
+            prefix = " ".join(tokens)
             return [n for n in self._commands if n.startswith(prefix)]
 
-        # Command found — delegate to command's custom completer or choices
-        cmd = self._commands.get(tokens[0])
-        if cmd is None:
-            return []
-
-        arg_index = len(tokens) - 2  # index into cmd.args for the last token
-        partial = tokens[-1] if not line.rstrip().endswith(" ") else ""
+        # Past the command name — completing an argument
+        arg_tokens = tokens[name_len:]
+        partial = "" if trailing_space else (arg_tokens[-1] if arg_tokens else "")
+        arg_index = (len(arg_tokens) - (0 if trailing_space else 1))
 
         # Custom completer takes priority
-        if cmd.complete is not None and arg_index >= len(cmd.args) - 1:
+        if cmd.complete is not None:
             return [c for c in cmd.complete(state, partial) if c.startswith(partial)]
 
         # Choices-based completion
-        if arg_index < len(cmd.args):
+        if 0 <= arg_index < len(cmd.args):
             choices = cmd.args[arg_index].choices or []
             return [c for c in choices if c.startswith(partial)]
 

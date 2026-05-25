@@ -157,6 +157,12 @@ class WatchEditScreen(ModalScreen):
         # Validate via config machinery before writing
         try:
             globals_ = self._state.config.globals if self._state.config else None
+            # Config.load() enforces the rsync binary at the collection level;
+            # validate_watch_dict only sees one watch, so we check it explicitly.
+            if backend == "rsync" and (globals_ is None or globals_.rsync is None):
+                raise ConfigError(
+                    "backend = 'rsync' requires [global] rsync = '<path>' in your config"
+                )
             validate_watch_dict(name, fields, globals_)
         except ConfigError as exc:
             self._show_error(str(exc))

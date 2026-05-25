@@ -25,7 +25,9 @@ class APIClient:
         # Shared client for regular (non-streaming) requests so that the OS
         # connection pool is reused and file descriptors are not exhausted by
         # the 1.5-second progress-poll loop.
-        self._client = httpx.AsyncClient(timeout=8.0, headers=headers)
+        # No default headers on the shared client — headers are passed per-request
+        # so a token stored after construction (via Secrets screen) is always sent.
+        self._client = httpx.AsyncClient(timeout=8.0)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -35,17 +37,17 @@ class APIClient:
     # ------------------------------------------------------------------
 
     async def get(self, path: str) -> Any:
-        r = await self._client.get(self.base_url + path)
+        r = await self._client.get(self.base_url + path, headers=self.headers)
         return self._raise(r).json()
 
     async def post(self, path: str, *, json: dict | None = None) -> Any:
-        r = await self._client.post(self.base_url + path, json=json or {})
+        r = await self._client.post(self.base_url + path, headers=self.headers, json=json or {})
         return self._raise(r).json()
 
     async def delete(self, path: str) -> Any:
         r = await self._client.delete(
             self.base_url + path,
-            headers={"content-type": "application/json"},
+            headers={**self.headers, "content-type": "application/json"},
         )
         return self._raise(r).json()
 

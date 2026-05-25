@@ -286,6 +286,7 @@ class Executor:
             run.current_transferred_bytes = 0
             run.current_speed_bps = None
             run.current_eta_seconds = None
+            run.rclone_pid = None
             s.add(run)
             s.commit()
         BUS.publish(
