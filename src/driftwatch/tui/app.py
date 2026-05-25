@@ -1,32 +1,37 @@
 """Driftwatch TUI — entry point.
 
-Layout
-------
-┌─ Header ──────────────────────────────────────────────┐
-│ WATCHES              │ RECENT RUNS                     │
-│ DataTable            │ DataTable                       │
-│                      │                                 │
-├──────────────────────────────────────────────────────-─┤
-│ LIVE EVENTS  RichLog                                    │
-├─ Status bar ──────────────────────────────────────────-┤
-│ Footer (key bindings)                                   │
-└────────────────────────────────────────────────────────┘
+Interaction model
+-----------------
+Three input styles share the same underlying command/action registry:
 
-Navigation
-----------
-q  quit
+  1. Single key bindings  — per-screen BINDINGS (r, a, s, d, …)
+  2. Emacs chord prefixes — C-x C-w, C-c C-r, … via ChordRecognizer
+  3. Colon commands       — ':' focuses the CommandBar at screen bottom
+
+Global keys (available on every screen):
+  :        Focus the command bar
+  M-x      Focus the command bar (Emacs-style)
+  C-g      Cancel pending chord / dismiss command bar
+  ?        Open help screen
+  q        Quit
 """
 
 from __future__ import annotations
 
+import asyncio
+
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.events import Key
 
 from .. import CONFIG_PATH
 from ..config import Config
 from .api_client import APIClient
+from .chords import ChordRecognizer, DEFAULT_CHORD_MAP, Match, Pending, Invalid
+from .commands import REGISTRY
 from .screens.dashboard import DashboardScreen
 from .state import AppState
+from .widgets.command_bar import CommandBar
 
 
 class DriftwatchTUI(App[None]):
@@ -37,10 +42,16 @@ class DriftwatchTUI(App[None]):
 
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
+        Binding("question_mark", "help", "Help", show=True),
     ]
+
+    # ------------------------------------------------------------------
+    # Init
+    # ------------------------------------------------------------------
 
     def __init__(self, host: str | None = None, port: int | None = None) -> None:
         super().__init__()
+        cfg = None
         try:
             cfg = Config.load(CONFIG_PATH)
             base = f"http://{cfg.globals.api_host}:{cfg.globals.api_port}"
@@ -53,8 +64,211 @@ class DriftwatchTUI(App[None]):
             base = f"http://{host or '127.0.0.1'}:{port or 7733}"
             headers = {}
 
-        self._state = AppState(base_url=base, headers=headers)
+        self._state = AppState(base_url=base, headers=headers, config=cfg)
         self._client = APIClient(base_url=base, headers=headers)
+
+        # Chord recognizer with default map (override from [tui.chords] in future step)
+        self._chords = ChordRecognizer(DEFAULT_CHORD_MAP)
+
+        # CommandBar instance (mounted once, shown/hidden)
+        self._cmd_bar: CommandBar | None = None
+        self._cmd_bar_visible = False
+
+    # ------------------------------------------------------------------
+    # Compose / mount
+    # ------------------------------------------------------------------
 
     def on_mount(self) -> None:
         self.push_screen(DashboardScreen(self._state, self._client))
+
+    # ------------------------------------------------------------------
+    # Global key routing — chords + ':' command bar
+    # ------------------------------------------------------------------
+
+    async def on_key(self, event: Key) -> None:
+        key = event.key
+
+        # Let InputWidgets handle their own keys uninterrupted.
+        focused = self.focused
+        if focused is not None and focused.__class__.__name__ in ("Input", "TextArea"):
+            return
+
+        # C-g / Escape always cancels pending chord or command bar.
+        if key in ("ctrl+g", "escape"):
+            if self._chords.is_pending:
+                self._chords.cancel()
+                self._update_chord_status("")
+                event.prevent_default()
+                return
+            if self._cmd_bar_visible:
+                self._hide_command_bar()
+                event.prevent_default()
+                return
+            return
+
+        # ':' or 'M-x' → focus command bar
+        if key in ("colon", "meta+x"):
+            self._show_command_bar()
+            event.prevent_default()
+            return
+
+        # Feed to chord recognizer first
+        result = self._chords.feed(key)
+
+        if isinstance(result, Pending):
+            self._update_chord_status(result.prefix)
+            event.prevent_default()
+            return
+
+        if isinstance(result, Match):
+            self._update_chord_status("")
+            event.prevent_default()
+            await self._dispatch_action(result.action)
+            return
+
+        if isinstance(result, Invalid):
+            self._update_chord_status("")
+            self.bell()
+            self.notify(f"{result.attempted} is not bound", severity="warning", timeout=2)
+            event.prevent_default()
+            return
+
+        # Idle — let normal Textual key dispatch proceed
+
+    async def _dispatch_action(self, action: str) -> None:
+        """Route a chord-resolved action name to an app or screen action."""
+        # Map action names to app actions
+        _APP_ACTIONS = {
+            "app.quit": self.action_quit,
+            "help": self.action_help,
+            "theme.cycle": self.action_theme_cycle,
+        }
+        fn = _APP_ACTIONS.get(action)
+        if fn is not None:
+            await fn() if asyncio.iscoroutinefunction(fn) else fn()
+            return
+
+        # Delegate remaining actions to the active screen
+        screen = self.screen
+        if screen is not None and hasattr(screen, f"action_{action.replace('.', '_')}"):
+            method = getattr(screen, f"action_{action.replace('.', '_')}")
+            if asyncio.iscoroutinefunction(method):
+                await method()
+            else:
+                method()
+
+    # ------------------------------------------------------------------
+    # Command bar lifecycle
+    # ------------------------------------------------------------------
+
+    def _show_command_bar(self) -> None:
+        if self._cmd_bar_visible:
+            return
+        bar = CommandBar(self._state)
+        self._cmd_bar = bar
+        self._cmd_bar_visible = True
+        self.mount(bar)
+
+    def _hide_command_bar(self) -> None:
+        if self._cmd_bar is not None:
+            self._cmd_bar.remove()
+            self._cmd_bar = None
+        self._cmd_bar_visible = False
+
+    async def on_command_bar_submitted(self, event: CommandBar.Submitted) -> None:
+        self._hide_command_bar()
+        if event.cancelled or not event.line:
+            return
+        result = await REGISTRY.parse_and_run(event.line, self._state)
+        if not result.ok:
+            self.notify(result.message, severity="error", timeout=4)
+            return
+        # Dispatch sentinel messages from commands
+        await self._handle_command_sentinel(result.message)
+
+    async def _handle_command_sentinel(self, msg: str) -> None:
+        if msg == "__quit__":
+            self.exit()
+        elif msg == "__reload__":
+            screen = self.screen
+            if hasattr(screen, "_do_refresh"):
+                screen._do_refresh()
+        elif msg.startswith("__goto__"):
+            dest = msg.removeprefix("__goto__")
+            self.notify(f"goto {dest!r} — screen not yet implemented", timeout=2)
+        elif msg.startswith("__watch_run__"):
+            name = msg.removeprefix("__watch_run__")
+            screen = self.screen
+            if hasattr(screen, "action_trigger_run") and name:
+                screen._selected_watch = name
+                await screen.action_trigger_run()
+        elif msg.startswith("__watch_new__"):
+            self.notify("Watch editor — coming in Step 5", timeout=2)
+        elif msg.startswith("__watch_edit__"):
+            self.notify("Watch editor — coming in Step 5", timeout=2)
+        elif msg.startswith("__watch_delete__"):
+            self.notify("Watch delete — coming in Step 5", timeout=2)
+        elif msg.startswith("__run_approve__"):
+            run_id_str = msg.removeprefix("__run_approve__")
+            if run_id_str.isdigit():
+                screen = self.screen
+                if hasattr(screen, "action_approve"):
+                    screen._selected_run_id = int(run_id_str)
+                    await screen.action_approve()
+        elif msg.startswith("__run_skip__"):
+            run_id_str = msg.removeprefix("__run_skip__")
+            if run_id_str.isdigit():
+                screen = self.screen
+                if hasattr(screen, "action_skip_run"):
+                    screen._selected_run_id = int(run_id_str)
+                    await screen.action_skip_run()
+        elif msg.startswith("__run_delete__"):
+            run_id_str = msg.removeprefix("__run_delete__")
+            if run_id_str.isdigit():
+                screen = self.screen
+                if hasattr(screen, "action_delete_run"):
+                    screen._selected_run_id = int(run_id_str)
+                    await screen.action_delete_run()
+        elif msg.startswith("__theme__"):
+            name = msg.removeprefix("__theme__")
+            if name:
+                self.theme = name
+                self.notify(f"Theme: {name}", timeout=2)
+        elif msg.startswith("__accent__"):
+            self.notify("Accent — coming in Step 7 (theme system)", timeout=2)
+        elif msg.startswith("__help__"):
+            await self.action_help()
+        elif msg.startswith("__service__"):
+            self.notify("Service control — coming in Step 6", timeout=2)
+        elif msg.startswith("__secret_"):
+            self.notify("Secrets — coming in Step 6", timeout=2)
+        elif msg.startswith("__exclude_"):
+            self.notify("Project excludes — coming in Step 5", timeout=2)
+        elif msg.startswith("__set__"):
+            self.notify("Config set — coming in Step 6", timeout=2)
+
+    # ------------------------------------------------------------------
+    # Status bar helpers
+    # ------------------------------------------------------------------
+
+    def _update_chord_status(self, prefix: str) -> None:
+        """Update status bar chord indicator on the active screen, if present."""
+        screen = self.screen
+        if hasattr(screen, "_set_chord_hint"):
+            screen._set_chord_hint(prefix)
+
+    # ------------------------------------------------------------------
+    # Global actions
+    # ------------------------------------------------------------------
+
+    def action_help(self) -> None:
+        self.notify("Help screen — coming in Step 8", timeout=2)
+
+    def action_theme_cycle(self) -> None:
+        from .commands.builtins import BUILTIN_THEMES
+        try:
+            idx = BUILTIN_THEMES.index(self.theme)
+            self.theme = BUILTIN_THEMES[(idx + 1) % len(BUILTIN_THEMES)]
+        except (ValueError, AttributeError):
+            self.theme = BUILTIN_THEMES[0]
+        self.notify(f"Theme: {self.theme}", timeout=2)

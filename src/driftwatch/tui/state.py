@@ -7,6 +7,10 @@ so they can read/update data without reaching back through the App.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..config import Config
 
 
 @dataclass
@@ -20,6 +24,7 @@ class ProgressSnapshot:
 class AppState:
     base_url: str
     headers: dict[str, str]
+    config: "Config | None" = None
     known_runs: dict[int, dict] = field(default_factory=dict)
     live_progress: dict[int, ProgressSnapshot] = field(default_factory=dict)
     syncing_runs: set[int] = field(default_factory=set)
