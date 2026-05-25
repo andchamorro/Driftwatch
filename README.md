@@ -8,7 +8,8 @@ scout, computes the exact change set, checks your rules, and — depending on
 how you configured it — either proceeds automatically or waits for your
 approval from a local dashboard, CLI, or API.
 
-> **Status:** v0.1 alpha. Do not rely on it as your only backup yet.
+> **Status:** v0.2 alpha. Core sync, daemon, CLI, API, and TUI are functional for personal use.
+> Do not rely on it as your only backup yet — restore workflow and snapshot-consistent reads are still on the roadmap.
 
 ## Why
 
@@ -52,9 +53,7 @@ and anything else you want to script. It runs on macOS and Linux.
   stream, interactive diff tree.
 - **HTTP API** (FastAPI) + **SSE** event stream.
 - **CLI** (`drift`) — thin client over the API.
-- **TUI** (`drift tui`) — interactive Textual dashboard: watches, live runs
-  with live progress bar, approve/skip/delete, rclone PID column. API error
-  responses surface the human-readable `detail` message in the status bar.
+- **TUI** (`drift tui`) — full-featured Textual terminal dashboard. See [TUI](#tui) below.
 - **Hooks** per watch: `pre_scout`, `pre_sync`, `post_sync`, `on_error`.
 - **Config hot-reload** on file save (or via `drift reset`).
 - **Background daemon mode** (`drift daemon`) with PID management and safe
@@ -476,6 +475,97 @@ exclude = [
 | `*.pyc` | Any file ending in `.pyc` at any depth |
 | `build/**` | Everything inside any `build/` directory |
 
+## TUI
+
+```bash
+drift tui
+```
+
+A full Textual terminal dashboard that talks to the running daemon over HTTP + SSE.
+No daemon → the status bar shows the connection error; the rest of the UI is still navigable.
+
+### Screens
+
+| Screen | Open with |
+|---|---|
+| **Dashboard** | default on launch |
+| **Settings** | `2` or `:settings` |
+| **Secrets** | `:secrets` |
+| **Service** | `4` or `:service` |
+| **Watch editor** | `e` / `n` / `:watch edit <name>` / `:watch new` |
+| **Project excludes** | `p` / `:project excludes` |
+| **Help** | `?` / `F1` / `:help` |
+
+### Dashboard keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `r` | Trigger run for selected watch |
+| `a` | Approve selected awaiting-approval run |
+| `s` | Skip selected awaiting-approval run |
+| `d` | Delete selected run |
+| `R` | Refresh watches + runs from daemon |
+| `n` | New watch (opens watch editor) |
+| `e` | Edit selected watch |
+| `p` | Edit project excludes for selected watch |
+| `q` | Quit |
+| `?` / `F1` | Open help screen |
+
+### Commands (colon bar)
+
+Press `:` (or `M-x`) to open the command bar at the bottom of the screen.
+Tab-completes command names and argument values (watch names, run IDs, theme names).
+
+```
+:watch run <name>        trigger a run
+:watch new               open the watch editor (new watch)
+:watch edit [name]       open the watch editor (existing watch)
+:watch delete <name>     delete a watch from config
+:run approve <id>        approve a run
+:run skip <id>           skip a run
+:run delete <id>         delete a run
+:theme <name>            switch theme immediately
+:settings                open settings screen
+:secrets                 open secrets screen
+:service                 open service screen
+:help [query]            open help screen (optional filter)
+:quit                    quit
+```
+
+### Command palette (`ctrl+p`)
+
+Press `ctrl+p` to open a fuzzy-search overlay over all available commands.
+Start typing any part of a command name to narrow the list; Enter runs it.
+For commands that require arguments (e.g. `watch run <name>`), the palette
+opens the command with the required argument prompt in the command bar.
+
+### Emacs-style chords
+
+Two-key chord sequences for power users:
+
+| Chord | Action |
+|---|---|
+| `C-x C-w` | Edit selected watch |
+| `C-x C-n` | New watch |
+| `C-x C-d` | Delete selected watch |
+| `C-x C-p` | Project excludes |
+| `C-x C-r` | Refresh |
+| `C-x C-c` | Quit |
+| `C-c C-r` | Trigger run |
+| `C-c C-a` | Approve run |
+| `C-c C-k` | Skip run |
+| `C-c C-d` | Delete run |
+| `C-c C-t` | Cycle theme |
+| `C-g` | Cancel pending chord |
+
+### Themes
+
+Built-in themes: `textual-dark` (default), `textual-light`, `monokai`, `dracula`,
+`nord`, `gruvbox`, `solarized-light`, `tokyo-night`.
+
+Switch with `:theme <name>`, `C-c C-t` (cycle), or via the Settings screen.
+The chosen theme is persisted to `~/.config/driftwatch/driftwatch.toml` under `[global.tui]`.
+
 ## HTTP API
 
 | Method   | Path                              | Purpose                                      |
@@ -564,7 +654,31 @@ src/driftwatch/
     models.py          # SQLModel tables (Run, ProgressSample)
     db.py
   tui/
-    app.py             # Textual terminal dashboard
+    app.py             # Textual app — entry point, global key routing, chord dispatch
+    api_client.py      # async HTTP client (shared pool + SSE streaming)
+    state.py           # AppState shared across screens
+    theme.py           # theme apply/cycle/save helpers
+    config_io.py       # read/write driftwatch.toml from TUI
+    discovery.py       # scan for .driftwatch.toml project files
+    chords/
+      recognizer.py    # two-key chord state machine
+      defaults.py      # DEFAULT_CHORD_MAP
+    commands/
+      base.py          # Command, CommandArg, CommandResult dataclasses
+      registry.py      # CommandRegistry singleton (REGISTRY)
+      builtins.py      # all built-in :commands registered at import time
+      parser.py        # tokenizer for the colon command bar
+      palette_provider.py  # Textual CommandPalette provider (ctrl+p)
+    screens/
+      dashboard.py     # main screen — watches, runs, live progress, SSE
+      watch_edit.py    # watch editor (create / modify)
+      project_excludes.py  # per-project .driftwatch.toml excludes editor
+      settings.py      # global daemon settings + theme picker
+      secrets.py       # OS keyring secrets management
+      service.py       # systemd / launchd service control
+      help.py          # live help screen (auto-generated from registry + chords)
+    widgets/
+      command_bar.py   # colon command input with tab-completion
   web/                 # dashboard (vanilla HTML + JS)
 packaging/
   services/

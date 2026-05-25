@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "driftwatch"
-version = "0.1.0"
+version = "0.2.0"
 description = "Watch your folders drift. Choose what floats. A plan-then-apply personal sync orchestrator built on rclone."
 readme = "README.md"
 requires-python = ">=3.11"
