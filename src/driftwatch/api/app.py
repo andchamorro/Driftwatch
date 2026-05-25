@@ -166,6 +166,29 @@ def create_app(
         plan = ChangePlan.from_json(plan_json)
         return plan.to_tree()
 
+    @app.get("/api/runs/{run_id}/progress", dependencies=[Depends(_require_auth)])
+    def get_run_progress(run_id: int) -> dict:
+        """Latest live progress snapshot for a running sync (poll fallback for the TUI)."""
+        with session() as s:
+            run = s.get(Run, run_id)
+            if run is None:
+                raise HTTPException(404)
+            last_sample = s.exec(
+                select(ProgressSample)
+                .where(ProgressSample.run_id == run_id)
+                .order_by(ProgressSample.at.desc())
+                .limit(1)
+            ).first()
+        return {
+            "run_id": run_id,
+            "phase": run.phase.value,
+            "current_transferred_bytes": run.current_transferred_bytes,
+            "planned_bytes": run.planned_bytes,
+            "current_speed_bps": run.current_speed_bps,
+            "current_eta_seconds": run.current_eta_seconds,
+            "sample_at": last_sample.at.isoformat() if last_sample else None,
+        }
+
     class ApprovalRequest(BaseModel):
         by: str | None = None
 
@@ -297,6 +320,9 @@ def _run_dict(run: Run) -> dict:
         "planned_files_modified": run.planned_files_modified,
         "planned_files_deleted": run.planned_files_deleted,
         "transferred_bytes": run.transferred_bytes,
+        "current_transferred_bytes": run.current_transferred_bytes,
+        "current_speed_bps": run.current_speed_bps,
+        "current_eta_seconds": run.current_eta_seconds,
         "approved": run.approved,
         "approved_by": run.approved_by,
         "approval_reasons": run.approval_reasons,

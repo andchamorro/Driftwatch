@@ -211,6 +211,12 @@ class Executor:
                     eta_seconds=p.eta_seconds,
                     speed_bps=p.speed_bps,
                 ))
+                run_row = s.get(Run, run_id)
+                if run_row is not None:
+                    run_row.current_transferred_bytes = p.transferred_bytes
+                    run_row.current_speed_bps = p.speed_bps
+                    run_row.current_eta_seconds = p.eta_seconds
+                    s.add(run_row)
                 s.commit()
             BUS.publish(
                 "run.progress",
@@ -269,6 +275,12 @@ class Executor:
             run.ended_at = datetime.now(UTC)
             if error:
                 run.error = error
+            # Promote live snapshot to final totals on success; clear on terminal phase.
+            if phase == Phase.COMPLETED:
+                run.transferred_bytes = run.current_transferred_bytes
+            run.current_transferred_bytes = 0
+            run.current_speed_bps = None
+            run.current_eta_seconds = None
             s.add(run)
             s.commit()
         BUS.publish(

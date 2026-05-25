@@ -35,6 +35,9 @@ def engine(db_path: Path | None = None):
 def _migrate(eng) -> None:
     migrations = [
         "ALTER TABLE run ADD COLUMN rclone_pid INTEGER",
+        "ALTER TABLE run ADD COLUMN current_transferred_bytes INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE run ADD COLUMN current_speed_bps REAL",
+        "ALTER TABLE run ADD COLUMN current_eta_seconds REAL",
     ]
     with eng.begin() as conn:
         for sql in migrations:

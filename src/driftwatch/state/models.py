@@ -32,9 +32,14 @@ class Run(SQLModel, table=True):
     planned_files_modified: int = 0
     planned_files_deleted: int = 0
 
-    # Actual (from sync)
+    # Actual (from sync) — finalized on completion
     transferred_bytes: int = 0
     transferred_files: int = 0
+
+    # Live progress snapshot — updated on every on_progress callback; reset on terminal phase
+    current_transferred_bytes: int = 0
+    current_speed_bps: float | None = None
+    current_eta_seconds: float | None = None
 
     # Serialized change plan (JSON). Stored as TEXT.
     plan_json: str | None = None

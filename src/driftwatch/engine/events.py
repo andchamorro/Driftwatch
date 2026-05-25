@@ -26,7 +26,7 @@ class Event:
 
 
 class EventBus:
-    def __init__(self, history: int = 200):
+    def __init__(self, history: int = 1000):
         self._subscribers: set[asyncio.Queue[Event]] = set()
         self._history: deque[Event] = deque(maxlen=history)
         self._lock = asyncio.Lock()

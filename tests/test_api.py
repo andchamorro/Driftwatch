@@ -144,6 +144,57 @@ class TestRuns:
         assert r.status_code == 200
         assert "children" in r.json()
 
+    def test_list_runs_includes_current_progress_fields(self, client):
+        c, *_ = client
+        with session() as s:
+            run = Run(
+                watch="docs",
+                phase=Phase.SYNCING,
+                current_transferred_bytes=1024,
+                current_speed_bps=512.0,
+                current_eta_seconds=30.0,
+            )
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+        r = c.get("/api/runs")
+        assert r.status_code == 200
+        row = r.json()[0]
+        assert row["current_transferred_bytes"] == 1024
+        assert row["current_speed_bps"] == 512.0
+        assert row["current_eta_seconds"] == 30.0
+
+    def test_get_run_progress_syncing(self, client):
+        c, *_ = client
+        with session() as s:
+            run = Run(
+                watch="docs",
+                phase=Phase.SYNCING,
+                planned_bytes=4096,
+                current_transferred_bytes=2048,
+                current_speed_bps=1000.0,
+                current_eta_seconds=2.0,
+            )
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+            run_id = run.id
+        r = c.get(f"/api/runs/{run_id}/progress")
+        assert r.status_code == 200
+        d = r.json()
+        assert d["run_id"] == run_id
+        assert d["phase"] == "syncing"
+        assert d["current_transferred_bytes"] == 2048
+        assert d["planned_bytes"] == 4096
+        assert d["current_speed_bps"] == 1000.0
+        assert d["current_eta_seconds"] == 2.0
+        assert d["sample_at"] is None  # no ProgressSample rows
+
+    def test_get_run_progress_missing_returns_404(self, client):
+        c, *_ = client
+        r = c.get("/api/runs/9999/progress")
+        assert r.status_code == 404
+
 
 class TestDeleteRun:
     def _insert_run(self, phase: Phase, rclone_pid: int | None = None) -> int:
