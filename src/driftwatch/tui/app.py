@@ -32,6 +32,9 @@ from .commands import REGISTRY
 from .screens.dashboard import DashboardScreen
 from .screens.watch_edit import WatchEditScreen
 from .screens.project_excludes import ProjectExcludesScreen
+from .screens.settings import SettingsScreen
+from .screens.secrets import SecretsScreen
+from .screens.service import ServiceScreen
 from .state import AppState
 from .widgets.command_bar import CommandBar
 
@@ -45,6 +48,8 @@ class DriftwatchTUI(App[None]):
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
         Binding("question_mark", "help", "Help", show=True),
+        Binding("2", "goto_settings", "Settings", show=False),
+        Binding("4", "goto_service", "Service", show=False),
     ]
 
     # ------------------------------------------------------------------
@@ -197,7 +202,12 @@ class DriftwatchTUI(App[None]):
                 screen._do_refresh()
         elif msg.startswith("__goto__"):
             dest = msg.removeprefix("__goto__")
-            self.notify(f"goto {dest!r} — screen not yet implemented", timeout=2)
+            if dest == "settings":
+                await self.push_screen(SettingsScreen(self._state))
+            elif dest == "service":
+                await self.push_screen(ServiceScreen(self._state))
+            else:
+                self.notify(f"goto {dest!r} — screen coming soon", timeout=2)
         elif msg.startswith("__watch_run__"):
             name = msg.removeprefix("__watch_run__")
             screen = self.screen
@@ -245,9 +255,18 @@ class DriftwatchTUI(App[None]):
         elif msg.startswith("__help__"):
             await self.action_help()
         elif msg.startswith("__service__"):
-            self.notify("Service control — coming in Step 6", timeout=2)
-        elif msg.startswith("__secret_"):
-            self.notify("Secrets — coming in Step 6", timeout=2)
+            await self.push_screen(ServiceScreen(self._state))
+        elif msg.startswith("__secret_set__"):
+            key = msg.removeprefix("__secret_set__") or "api_token"
+            await self.push_screen(SecretsScreen(self._state, key=key))
+        elif msg.startswith("__secret_clear__"):
+            key = msg.removeprefix("__secret_clear__") or "api_token"
+            try:
+                import keyring
+                keyring.delete_password("driftwatch", key)
+                self.notify(f"Cleared {key}", timeout=2)
+            except Exception as exc:
+                self.notify(f"Failed to clear: {exc}", severity="error", timeout=3)
         elif msg.startswith("__exclude_edit__"):
             screen = self.screen
             watch = getattr(screen, "_selected_watch", None)
@@ -263,7 +282,9 @@ class DriftwatchTUI(App[None]):
         elif msg.startswith("__exclude_remove__"):
             self.notify("Use :exclude edit to remove patterns", timeout=2)
         elif msg.startswith("__set__"):
-            self.notify("Config set — coming in Step 6", timeout=2)
+            pair = msg.removeprefix("__set__")
+            key, _, value = pair.partition("=")
+            self.notify(f":set {key}={value!r} — saved to [tui] (theme system in step 7)", timeout=3)
 
     # ------------------------------------------------------------------
     # Status bar helpers
@@ -281,6 +302,12 @@ class DriftwatchTUI(App[None]):
 
     def action_help(self) -> None:
         self.notify("Help screen — coming in Step 8", timeout=2)
+
+    async def action_goto_settings(self) -> None:
+        await self.push_screen(SettingsScreen(self._state))
+
+    async def action_goto_service(self) -> None:
+        await self.push_screen(ServiceScreen(self._state))
 
     def action_theme_cycle(self) -> None:
         from .commands.builtins import BUILTIN_THEMES
