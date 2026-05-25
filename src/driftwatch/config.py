@@ -164,6 +164,21 @@ class Watch:
                 )
 
 
+VALID_THEMES = frozenset({
+    "textual-dark", "textual-light", "monokai", "dracula",
+    "nord", "gruvbox", "solarized-light", "tokyo-night",
+})
+
+
+@dataclass
+class TuiConfig:
+    theme: str = "textual-dark"
+    accent: str = "cyan"
+    chord_timeout_ms: int = 1500
+    command_history: int = 100
+    show_chord_hint: bool = True
+
+
 @dataclass
 class GlobalConfig:
     rclone: str = "rclone"
@@ -175,6 +190,7 @@ class GlobalConfig:
     keep_all_days: int = 7
     keep_daily: int = 31
     notifications: NotifyConfig = field(default_factory=NotifyConfig)
+    tui: TuiConfig = field(default_factory=TuiConfig)
 
 
 @dataclass
@@ -218,6 +234,21 @@ def _load_globals(data: dict) -> GlobalConfig:
                     f"[global].notifications.backend must be one of {sorted(VALID_NOTIFY_BACKENDS)}"
                 )
             g.notifications = NotifyConfig(backend=backend)
+        elif k == "tui":
+            if not isinstance(v, dict):
+                raise ConfigError("[global].tui must be a table")
+            tui = TuiConfig()
+            theme = v.get("theme", tui.theme)
+            if theme not in VALID_THEMES:
+                # Unknown theme — warn-and-default rather than error so configs
+                # written with future Textual versions still load.
+                theme = "textual-dark"
+            tui.theme = theme
+            tui.accent = str(v.get("accent", tui.accent))
+            tui.chord_timeout_ms = int(v.get("chord_timeout_ms", tui.chord_timeout_ms))
+            tui.command_history = int(v.get("command_history", tui.command_history))
+            tui.show_chord_hint = bool(v.get("show_chord_hint", tui.show_chord_hint))
+            g.tui = tui
         elif not hasattr(g, k):
             raise ConfigError(f"[global]: unknown key {k!r}")
         else:

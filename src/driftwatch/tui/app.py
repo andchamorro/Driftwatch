@@ -35,6 +35,7 @@ from .screens.project_excludes import ProjectExcludesScreen
 from .screens.settings import SettingsScreen
 from .screens.secrets import SecretsScreen
 from .screens.service import ServiceScreen
+from .theme import apply as apply_theme, cycle_theme, save_tui, BUILTIN_THEMES
 from .state import AppState
 from .widgets.command_bar import CommandBar
 
@@ -72,6 +73,7 @@ class DriftwatchTUI(App[None]):
             headers = {}
 
         self._state = AppState(base_url=base, headers=headers, config=cfg)
+        self._tui_cfg = cfg.globals.tui if cfg else None
         self._client = APIClient(base_url=base, headers=headers)
 
         # Chord recognizer with default map (override from [tui.chords] in future step)
@@ -86,6 +88,8 @@ class DriftwatchTUI(App[None]):
     # ------------------------------------------------------------------
 
     def on_mount(self) -> None:
+        if self._tui_cfg:
+            apply_theme(self, self._tui_cfg)
         self.push_screen(DashboardScreen(self._state, self._client))
 
     # ------------------------------------------------------------------
@@ -247,11 +251,29 @@ class DriftwatchTUI(App[None]):
                     await screen.action_delete_run()
         elif msg.startswith("__theme__"):
             name = msg.removeprefix("__theme__")
-            if name:
+            if name and name in BUILTIN_THEMES:
                 self.theme = name
+                if self._tui_cfg:
+                    self._tui_cfg.theme = name
+                    try:
+                        save_tui(self._tui_cfg)
+                    except Exception:
+                        pass
                 self.notify(f"Theme: {name}", timeout=2)
+            elif name:
+                self.notify(
+                    f"Unknown theme {name!r}. Valid: {', '.join(BUILTIN_THEMES)}",
+                    severity="warning", timeout=4,
+                )
         elif msg.startswith("__accent__"):
-            self.notify("Accent — coming in Step 7 (theme system)", timeout=2)
+            color = msg.removeprefix("__accent__")
+            if self._tui_cfg:
+                self._tui_cfg.accent = color
+                try:
+                    save_tui(self._tui_cfg)
+                except Exception:
+                    pass
+            self.notify(f"Accent: {color}  (live accent override coming with TCSS variables)", timeout=3)
         elif msg.startswith("__help__"):
             await self.action_help()
         elif msg.startswith("__service__"):
@@ -310,10 +332,12 @@ class DriftwatchTUI(App[None]):
         await self.push_screen(ServiceScreen(self._state))
 
     def action_theme_cycle(self) -> None:
-        from .commands.builtins import BUILTIN_THEMES
-        try:
-            idx = BUILTIN_THEMES.index(self.theme)
-            self.theme = BUILTIN_THEMES[(idx + 1) % len(BUILTIN_THEMES)]
-        except (ValueError, AttributeError):
-            self.theme = BUILTIN_THEMES[0]
-        self.notify(f"Theme: {self.theme}", timeout=2)
+        next_theme = cycle_theme(self.theme)
+        self.theme = next_theme
+        if self._tui_cfg:
+            self._tui_cfg.theme = next_theme
+            try:
+                save_tui(self._tui_cfg)
+            except Exception:
+                pass
+        self.notify(f"Theme: {next_theme}", timeout=2)

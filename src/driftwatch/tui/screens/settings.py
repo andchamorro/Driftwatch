@@ -11,6 +11,7 @@ from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
 
 from ..config_io import load_main, save_main
+from ..theme import BUILTIN_THEMES
 
 if TYPE_CHECKING:
     from ..state import AppState
@@ -90,6 +91,17 @@ class SettingsScreen(Screen):
                 value="desktop",
             )
 
+            yield Label("Theme", classes="section-title")
+            yield Label("Built-in theme", classes="field-label")
+            yield Select(
+                [(t, t) for t in BUILTIN_THEMES],
+                id="f-theme",
+                value="textual-dark",
+            )
+            yield Label("Accent color (named or #hex)", classes="field-label")
+            yield Input(id="f-accent", placeholder="cyan")
+            yield Label("Note: theme changes apply live; accent persists to config.", classes="field-label")
+
             yield Label("API token", classes="section-title")
             yield Label("(stored in OS keyring — use the Secrets screen)", classes="field-label")
             yield Button("Open secrets…", id="btn-secrets")
@@ -128,6 +140,12 @@ class SettingsScreen(Screen):
             self.query_one("#f-notify", Select).value = notif.get("backend", "desktop")
         except Exception:
             pass
+        tui = g.get("tui", {})
+        try:
+            self.query_one("#f-theme", Select).value = tui.get("theme", "textual-dark")
+        except Exception:
+            pass
+        _set("f-accent", tui.get("accent", ""))
 
     def _read_field(self, field_id: str) -> str:
         try:
@@ -172,7 +190,22 @@ class SettingsScreen(Screen):
                 g.add("notifications", tomlkit.table())
             g["notifications"]["backend"] = notify_backend
 
+            # Theme
+            theme = str(self.query_one("#f-theme", Select).value)
+            accent = self._read_field("f-accent")
+            if "tui" not in g:
+                import tomlkit as tk
+                g.add("tui", tk.table())
+            g["tui"]["theme"] = theme
+            if accent:
+                g["tui"]["accent"] = accent
+
             save_main(doc)
+            # Apply theme live
+            try:
+                self.app.theme = theme
+            except Exception:
+                pass
             self.query_one("#status-line", Static).update("[green]Saved — daemon will reload.[/green]")
         except Exception as exc:
             self.query_one("#status-line", Static).update(f"[red]Save failed: {exc}[/red]")
