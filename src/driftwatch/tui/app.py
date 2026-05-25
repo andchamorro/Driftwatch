@@ -29,6 +29,7 @@ from ..config import Config
 from .api_client import APIClient
 from .chords import ChordRecognizer, DEFAULT_CHORD_MAP, Match, Pending, Invalid
 from .commands import REGISTRY
+from .commands.palette_provider import DriftwatchCommandProvider
 from .screens.dashboard import DashboardScreen
 from .screens.help import HelpScreen
 from .screens.watch_edit import WatchEditScreen
@@ -46,6 +47,8 @@ class DriftwatchTUI(App[None]):
 
     TITLE = "Driftwatch"
     SUB_TITLE = "plan-then-apply sync"
+
+    COMMANDS = {DriftwatchCommandProvider}
 
     BINDINGS = [
         Binding("q", "quit", "Quit", show=True),
