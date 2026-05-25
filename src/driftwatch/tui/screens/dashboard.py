@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime
 from typing import Any
 
@@ -14,7 +15,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Label, RichLog, Static
 
-from ..api_client import APIClient, APIError
+from ..api_client import APIClient
 from ..state import AppState, ProgressSnapshot
 
 # ---------------------------------------------------------------------------
@@ -167,6 +168,7 @@ class DashboardScreen(Screen):
         self._selected_watch: str | None = None
         self._selected_run_id: int | None = None
         self._anim_frame: int = 0
+        self._last_sse_at: float = 0.0  # monotonic timestamp of last SSE event received
 
     def compose(self):
         yield Header(show_clock=True)
@@ -199,6 +201,7 @@ class DashboardScreen(Screen):
 
         self._do_refresh()
         self.set_interval(0.15, self._tick_animation)
+        self._poll_progress()  # belt-and-braces fallback for stale SSE
 
     # ------------------------------------------------------------------
     # Workers
@@ -296,7 +299,7 @@ class DashboardScreen(Screen):
             try:
                 self._state.sse_connected = True
                 async for ev in self._client.stream_events():
-                    backoff = 1
+                    backoff = 1  # reset on each received event
                     self._on_event(ev, log)
             except Exception:
                 self._state.sse_connected = False
@@ -305,6 +308,7 @@ class DashboardScreen(Screen):
                 backoff = min(backoff * 2, 10)
 
     def _on_event(self, ev: dict, log: RichLog) -> None:
+        self._last_sse_at = time.monotonic()
         kind: str = ev.get("kind", "")
         payload: dict = ev.get("data", {})
         ts = datetime.now().strftime("%H:%M:%S")
@@ -356,6 +360,40 @@ class DashboardScreen(Screen):
 
         if kind == "config.applied":
             self._do_refresh()
+
+    # ------------------------------------------------------------------
+    # Progress polling fallback
+    # ------------------------------------------------------------------
+
+    @work(exclusive=True, group="progress_poll")
+    async def _poll_progress(self) -> None:
+        """Poll /api/runs/{id}/progress for syncing runs when SSE is quiet.
+
+        Fires every 1.5 s but only calls the API when there are active syncing
+        runs AND no SSE event has arrived in the last 3 s (SSE is quiet/stale).
+        """
+        while True:
+            await asyncio.sleep(1.5)
+            if not self._state.syncing_runs:
+                continue
+            sse_age = time.monotonic() - self._last_sse_at
+            if sse_age < 3.0:
+                continue  # SSE is delivering events fine
+            for run_id in list(self._state.syncing_runs):
+                try:
+                    d = await self._client.run_progress(run_id)
+                    snap = ProgressSnapshot(
+                        transferred=d.get("current_transferred_bytes", 0),
+                        total=d.get("planned_bytes", 0),
+                        speed=d.get("current_speed_bps"),
+                    )
+                    self._state.live_progress[run_id] = snap
+                    # If the run has finished (daemon restarted, etc.), close it out.
+                    phase = d.get("phase", "")
+                    if phase in _TERMINAL_PHASES:
+                        self._update_run_phase(run_id, phase)
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------
     # Run updates
