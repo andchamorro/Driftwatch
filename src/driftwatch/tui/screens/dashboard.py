@@ -172,6 +172,7 @@ class DashboardScreen(Screen):
         self._selected_run_id: int | None = None
         self._anim_frame: int = 0
         self._last_sse_at: float = 0.0  # monotonic timestamp of last SSE event received
+        self._sse_started: bool = False  # start SSE exactly once, after first data load
 
     def compose(self):
         yield Header(show_clock=True)
@@ -215,7 +216,10 @@ class DashboardScreen(Screen):
         await self._load_watches()
         await self._load_runs()
         # Start SSE only after known_runs is populated to avoid dropped events.
-        self._stream_events()
+        # Guard ensures only one SSE worker ever runs — prevents fd leak on re-refresh.
+        if not self._sse_started:
+            self._sse_started = True
+            self._stream_events()
 
     async def _load_watches(self) -> None:
         try:
@@ -225,6 +229,7 @@ class DashboardScreen(Screen):
             return
 
         table = self.query_one("#watches", DataTable)
+        old_row = table.cursor_row  # preserve cursor position across rebuild
         table.clear()
         for w in data:
             last = w.get("last_run")
@@ -236,6 +241,8 @@ class DashboardScreen(Screen):
                 _phase_text(phase) if phase else Text("—", style="dim"),
                 key=w["name"],
             )
+        if table.row_count > 0 and old_row > 0:
+            table.move_cursor(row=min(old_row, table.row_count - 1))
         n = len(data)
         self._set_status(f"[green]● Connected[/green]  {n} watch{'es' if n != 1 else ''}")
 
@@ -246,6 +253,7 @@ class DashboardScreen(Screen):
             return
 
         table = self.query_one("#runs", DataTable)
+        old_row = table.cursor_row  # preserve cursor position across rebuild
         table.clear()
         self._state.known_runs.clear()
         self._state.syncing_runs.clear()
@@ -253,6 +261,8 @@ class DashboardScreen(Screen):
 
         for run in data:
             self._add_run_row(table, run)
+        if table.row_count > 0 and old_row > 0:
+            table.move_cursor(row=min(old_row, table.row_count - 1))
 
     def _add_run_row(self, table: DataTable, run: dict) -> None:
         run_id: int = run["id"]
@@ -294,7 +304,7 @@ class DashboardScreen(Screen):
     # SSE stream
     # ------------------------------------------------------------------
 
-    @work(exclusive=False)
+    @work(exclusive=True, group="sse")
     async def _stream_events(self) -> None:
         log = self.query_one("#events", RichLog)
         backoff = 1

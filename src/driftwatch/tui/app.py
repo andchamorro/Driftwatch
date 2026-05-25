@@ -94,6 +94,9 @@ class DriftwatchTUI(App[None]):
             apply_theme(self, self._tui_cfg)
         self.push_screen(DashboardScreen(self._state, self._client))
 
+    async def on_unmount(self) -> None:
+        await self._client.aclose()
+
     # ------------------------------------------------------------------
     # Global key routing — chords + ':' command bar
     # ------------------------------------------------------------------

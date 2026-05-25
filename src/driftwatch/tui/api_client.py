@@ -22,28 +22,32 @@ class APIClient:
     def __init__(self, base_url: str, headers: dict[str, str]):
         self.base_url = base_url
         self.headers = headers
+        # Shared client for regular (non-streaming) requests so that the OS
+        # connection pool is reused and file descriptors are not exhausted by
+        # the 1.5-second progress-poll loop.
+        self._client = httpx.AsyncClient(timeout=8.0, headers=headers)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
 
     # ------------------------------------------------------------------
     # Basic verbs
     # ------------------------------------------------------------------
 
     async def get(self, path: str) -> Any:
-        async with httpx.AsyncClient(timeout=8.0) as c:
-            r = await c.get(self.base_url + path, headers=self.headers)
-            return self._raise(r).json()
+        r = await self._client.get(self.base_url + path)
+        return self._raise(r).json()
 
     async def post(self, path: str, *, json: dict | None = None) -> Any:
-        async with httpx.AsyncClient(timeout=8.0) as c:
-            r = await c.post(self.base_url + path, headers=self.headers, json=json or {})
-            return self._raise(r).json()
+        r = await self._client.post(self.base_url + path, json=json or {})
+        return self._raise(r).json()
 
     async def delete(self, path: str) -> Any:
-        async with httpx.AsyncClient(timeout=8.0) as c:
-            r = await c.delete(
-                self.base_url + path,
-                headers={**self.headers, "content-type": "application/json"},
-            )
-            return self._raise(r).json()
+        r = await self._client.delete(
+            self.base_url + path,
+            headers={"content-type": "application/json"},
+        )
+        return self._raise(r).json()
 
     # ------------------------------------------------------------------
     # Domain helpers
@@ -71,12 +75,14 @@ class APIClient:
         return await self.get(f"/api/runs/{run_id}/progress")
 
     # ------------------------------------------------------------------
-    # SSE stream — yields raw event dicts; reconnect logic lives in the widget
+    # SSE stream — yields raw event dicts; reconnect logic lives in the widget.
+    # Uses a fresh client each call so the caller's reconnect loop gets a clean
+    # connection (the shared _client is not used here — SSE needs timeout=None).
     # ------------------------------------------------------------------
 
     async def stream_events(self) -> AsyncIterator[dict]:
-        async with httpx.AsyncClient(timeout=None) as c:
-            async with c.stream("GET", self.base_url + "/api/events", headers=self.headers) as resp:
+        async with httpx.AsyncClient(timeout=None, headers=self.headers) as c:
+            async with c.stream("GET", self.base_url + "/api/events") as resp:
                 async for line in resp.aiter_lines():
                     if not line.startswith("data:"):
                         continue
