@@ -1,0 +1,45 @@
+# Build / packaging
+dist/
+build/
+*.egg-info/
+.eggs/
+__pycache__/
+*.py[cod]
+.Python
+
+# Env
+.venv/
+venv/
+.env
+.envrc
+
+# Tooling / caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# Local runtime state
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+driftwatch.log
+
+# Drafts
+.driftwatch
+
+# Agent / assistant tooling (repo-local)
+.agents/
+.claude/
+.opencode/
+skills-lock.json
+
+# OS
+.DS_Store

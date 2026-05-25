@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Driftwatch</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+  <header>
+    <h1>
+      <span class="logo">◢◣</span> Driftwatch
+      <small id="conn" class="conn">connecting…</small>
+    </h1>
+    <p class="tag">Watch your folders drift. Choose what floats.</p>
+  </header>
+
+  <main>
+    <section id="watches">
+      <h2>Watches</h2>
+      <div id="watches-list" class="grid"></div>
+    </section>
+
+    <section id="runs">
+      <h2>Recent runs</h2>
+      <table id="runs-table">
+        <thead>
+          <tr>
+            <th>Watch</th><th>Phase</th><th>Started</th>
+            <th>Progress</th><th>Approval</th><th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section id="events">
+      <h2>Live events</h2>
+      <pre id="event-stream"></pre>
+    </section>
+
+    <section id="diff" hidden>
+      <h2>Change tree — run <span id="diff-run"></span></h2>
+      <div id="diff-tree"></div>
+      <button id="diff-close">Close</button>
+    </section>
+  </main>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

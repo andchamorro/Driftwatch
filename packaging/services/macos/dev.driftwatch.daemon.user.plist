@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Driftwatch LaunchAgent — auto-starts at login, restarts on crash.
+
+  Install (user-scope):
+    drift service install
+    drift service enable
+
+  Manual install (replace USERNAME with your actual username):
+    cp dev.driftwatch.daemon.user.plist ~/Library/LaunchAgents/dev.driftwatch.daemon.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.driftwatch.daemon.plist
+
+  See: drift service --help
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.driftwatch.daemon</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <!-- DRIFT_BIN: replaced by `drift service install` -->
+    <string>/Users/USERNAME/.local/bin/drift</string>
+    <string>serve</string>
+    <string>--config</string>
+    <!-- CONFIG_PATH: replaced by `drift service install` -->
+    <string>/Users/USERNAME/.config/driftwatch/driftwatch.toml</string>
+  </array>
+
+  <!-- Start automatically at login -->
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Restart on crash; don't restart on clean exit (code 0) -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <!-- Minimum seconds between restarts to avoid a crash loop -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- PATH: rclone/rsync/ssh must resolve without a login shell -->
+    <!-- HOME_BIN: replaced by `drift service install` -->
+    <key>PATH</key>
+    <string>/Users/USERNAME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <!-- Secrets (api_token, etc.) are read from macOS Keychain at runtime via the
+         `keyring` library.  Do not add them here. -->
+  </dict>
+
+  <!-- Log directory: replaced by `drift service install` -->
+  <key>StandardOutPath</key>
+  <string>/Users/USERNAME/.local/share/driftwatch/driftwatch.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/USERNAME/.local/share/driftwatch/driftwatch.log</string>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/USERNAME</string>
+</dict>
+</plist>

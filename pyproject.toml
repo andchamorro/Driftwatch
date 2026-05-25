@@ -1,0 +1,74 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "driftwatch"
+version = "0.2.0"
+description = "Watch your folders drift. Choose what floats. A plan-then-apply personal sync orchestrator built on rclone."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+    { name = "Andres D. Chamorro-Parejo" },
+]
+keywords = ["rclone", "backup", "sync", "dashboard"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "sqlmodel>=0.0.16",
+    "apscheduler>=3.10",
+    "typer>=0.12",
+    "rich>=13.7",
+    "httpx>=0.27",
+    "pydantic>=2.6",
+    "sse-starlette>=2.0",
+    "watchfiles>=0.21",
+    "textual>=0.60",
+    "keyring>=24.0",
+    "tomlkit>=0.13",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.4",
+]
+linux = [
+    "pyudev>=0.24",
+    "dbus-next>=0.2",
+]
+macos = [
+    "pyobjc-framework-IOKit>=10.0",
+    "pyobjc-framework-SystemConfiguration>=10.0",
+    "pyobjc-framework-CoreWLAN>=10.0",
+]
+
+[project.scripts]
+drift = "driftwatch.cli:app"
+driftwatch = "driftwatch.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/driftwatch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+ignore = ["E501"]

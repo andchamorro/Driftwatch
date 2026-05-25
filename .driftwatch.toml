@@ -1,0 +1,12 @@
+# Local Driftwatch exclude patterns for this project.
+# Read by the driftwatch daemon when syncing this directory.
+# Add any path that should never be copied to the external SSD.
+
+excludes = [
+    ".DS_Store",
+    ".pytest_cache",
+    ".venv",
+    ".ruff_cache",
+    ".driftwatch/thriftybackup",
+    ".driftwatch/rclone_jobber",
+]
